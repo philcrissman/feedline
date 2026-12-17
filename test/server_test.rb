@@ -102,31 +102,34 @@ class ServerTest < Minitest::Test
     %w[/data/auth.json /server.rb /../server.rb /client.js].each { |path| read(path); assert_equal 404, status, path }
   end
 
-  def test_monthly_files_are_public_and_compressed
+  def test_archives_are_public_and_compressed
     register
     old = FeedServer.feed.change("example.net") do |feed|
       Array.new(150) { |i| feed.add("post #{i} #{"word " * 20}", now: Time.utc(2026, 1, 1) + (i * 43_200)) }
     end.first
-    get "https://social.example.net/social-2026-01.xml", {}, "HTTP_ACCEPT_ENCODING" => "gzip"
+    get "https://social.example.net/social-2026-01-01.xml", {}, "HTTP_ACCEPT_ENCODING" => "gzip"
     assert_equal 200, status
     assert_equal "*", last_response.headers["Access-Control-Allow-Origin"]
     assert_equal "gzip", last_response.headers["Content-Encoding"]
     xml = Zlib.gunzip(last_response.body)
     assert_includes xml, old
     assert_operator last_response.body.bytesize, :<, xml.bytesize / 5
-    get "https://social.example.net/social-2026-01.xml", {}, "HTTP_IF_NONE_MATCH" => last_response.headers["ETag"]
+    get "https://social.example.net/social-2026-01-01.xml", {}, "HTTP_IF_NONE_MATCH" => last_response.headers["ETag"]
     assert_equal 304, status
-    %w[/social-2025-01.xml /social-2026-13.xml /social.xml.lock /social-2026-01.xml.lock /social /social-.xml].each do |path|
+    %w[/social-2025-01-01.xml /social-2026-01.xml /social-../x.xml /social.xml.lock /social-2026-01-01.xml.lock /social /social-.xml].each do |path|
       read path
       assert_equal 404, status, path
     end
+    read "/social-archives.xml"
+    assert_includes last_response.body, "social-2026-01-01.xml"
+    assert_equal "*", last_response.headers["Access-Control-Allow-Origin"]
     path = "/posts/#{Rack::Utils.escape(old)}"
     send_json("PATCH", path, { text: "an old post, edited" })
     read path
     assert_equal "an old post, edited", reply["text"]
     send_json("DELETE", path)
     assert_equal 200, status
-    read "/social-2026-01.xml"
+    read "/social-2026-01-01.xml"
     refute_includes last_response.body, old
   end
 

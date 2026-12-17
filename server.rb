@@ -4,7 +4,7 @@
 #
 #   GET    /                   a homepage that links to the feed
 #   GET    /social.xml         the feed, with your newest posts
-#   GET    /social-2026-12.xml a month's posts
+#   GET    /social-….xml       older posts, and the list of which file has what
 #   GET    /timeline.html      the client
 #   GET    /session            who's signed in
 #   POST   /posts              add a post         { text, reply_to }
@@ -150,11 +150,11 @@ class FeedServer < Sinatra::Base
     end
 
     # Readable by anyone's client.
-    def show_feed(month = nil)
+    def show_feed(part = nil)
       headers "Access-Control-Allow-Origin" => "*"
       content_type "application/rss+xml", charset: "utf-8"
       cache_control :public, max_age: 60
-      xml = feed.read(month)
+      xml = feed.read(part)
       etag Digest::SHA256.hexdigest(xml), :weak
       xml
     end
@@ -191,7 +191,9 @@ class FeedServer < Sinatra::Base
   get "/" do
     headers "Access-Control-Allow-Origin" => "*"
     content_type :html, charset: "utf-8"
+    headers "Content-Security-Policy" => PAGE_POLICY, "X-Frame-Options" => "DENY"
     name = CGI.escapeHTML(Settings.name)
+    handle = CGI.escapeHTML(settings.handle)
     <<~HTML
       <!DOCTYPE html>
       <html lang="en">
@@ -200,24 +202,27 @@ class FeedServer < Sinatra::Base
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>#{name}</title>
       <link rel="alternate" type="application/rss+xml" title="Posts" href="/#{feed.name}">
+      <link rel="stylesheet" href="/timeline.css">
       </head>
-      <body>
+      <body class="home">
       <h1>#{name}</h1>
-      <p>Follow <b>#{CGI.escapeHTML(settings.handle)}</b>, or <a href="/#{feed.name}">subscribe to the feed</a>.</p>
-      <p><a href="/timeline.html">Timeline</a></p>
+      #{"<p class=\"handle\">#{handle}</p>" unless name == handle}
+      <p><a class="button" href="/timeline.html##{handle}">Read my posts</a></p>
+      <p>To follow me, add <b>#{handle}</b> in your own timeline, or <a href="/#{feed.name}">subscribe to the feed</a> in any feed reader.</p>
+      <p class="owner"><a href="/timeline.html">This is my site. Take me to my timeline.</a></p>
       </body>
       </html>
     HTML
   end
 
-  # Whatever FEED_FILE is called, and the monthly files beside it.
+  # Whatever FEED_FILE is called, and the archives beside it.
   get %r{/([\w.-]+)} do |name|
     pass unless name.start_with?(File.basename(feed.name, ".*"))
     next show_feed if name == feed.name
 
-    month = name[/\d{4}-\d{2}/]
-    pass unless month&.match?(LocalFeed::MONTH) && name == feed.name(month)
-    show_feed month
+    part = name.delete_prefix("#{File.basename(feed.name, ".*")}-").delete_suffix(File.extname(feed.name))
+    pass unless part.match?(LocalFeed::PART) && name == feed.name(part) && feed.exist?(part)
+    show_feed part
   end
 
   get("/timeline.html") { page "timeline.html", "text/html" }

@@ -14,10 +14,10 @@ class NotFound < Failure; end
 
 # The feed's files on this machine, and the commands that keep them in step with the web.
 #
-# The newest posts are in the main file, such as social.xml. Every post is also in a
-# file for its month, such as social-2026-12.xml. posts.rb decides what goes where.
+# posts.rb decides what goes in which file.
 class LocalFeed
-  MONTH = /\A\d{4}-(?:0[1-9]|1[0-2])\z/
+  # What can follow the main file's name: social-archives.xml, social-2026-12-03.xml.
+  PART = /\A(?:archives|\d{4}-\d{2}-\d{2}(?:-\d+)?)\z/
 
   def initialize(path, pull: nil, publish: nil)
     @path = File.expand_path(path)
@@ -32,17 +32,12 @@ class LocalFeed
     write(xml)
   end
 
-  def exist? = File.exist?(@path)
+  def exist?(part = nil) = File.exist?(file(part))
 
-  # What a file is called: the main one, or a month's.
-  def name(month = nil)
+  # What a file is called: the main one, or one of its parts.
+  def name(part = nil)
     base = File.basename(@path)
-    month ? base.sub(/(\.[^.]*)?\z/) { "-#{month}#{$1}" } : base
-  end
-
-  # The months that have a file, oldest first.
-  def months
-    Dir.children(File.dirname(@path)).filter_map { |file| file[/\d{4}-\d{2}/] if file =~ /\d{4}-\d{2}/ && file == name($&) }.sort
+    part ? base.sub(/(\.[^.]*)?\z/) { "-#{part}#{$1}" } : base
   end
 
   # One change at a time, from fetching the latest posts to saving the new ones.
@@ -59,16 +54,16 @@ class LocalFeed
     end
   end
 
-  def read(month = nil)
-    File.read(file(month), encoding: "UTF-8")
+  def read(part = nil)
+    File.read(file(part), encoding: "UTF-8")
   rescue Errno::ENOENT
-    raise NotFound, "There are no posts from #{month}." if month
+    raise NotFound, "There's no #{name(part)}." if part
 
     raise Failure, "There's no feed at #{@path} yet. Run `init` first."
   end
 
-  def write(xml, month = nil)
-    SafeFile.write(file(month), xml)
+  def write(xml, part = nil)
+    SafeFile.write(file(part), xml)
   rescue SystemCallError => e
     raise Failure, "Couldn't save the feed: #{e.message}"
   end
@@ -92,7 +87,13 @@ class LocalFeed
 
   def unpublished = "#{@path}.unpublished"
   def not_published_yet = (FileUtils.touch(unpublished) if publishes?)
-  def file(month) = File.join(File.dirname(@path), name(month))
+
+  def file(part)
+    raise ArgumentError, part unless part.nil? || part.match?(PART)
+
+    File.join(File.dirname(@path), name(part))
+  end
+
   def locked(&) = SafeFile.lock(@path, &)
 
   def run(command)
@@ -170,9 +171,13 @@ class Feed
   def ids = items.map { |item| id_of(item) }
   def include?(guid) = ids.include?(guid)
 
-  # The month a post belongs to, such as "2026-12". IDs say so themselves.
-  def month(guid)
-    guid[/\Atag:#{Regexp.escape(@handle)},(\d{4}-\d{2})-/, 1] || time_of(find(guid))&.strftime("%Y-%m")
+  # When a post was posted. IDs made here say so themselves.
+  def time(guid) = Feed.time_in(guid) || time_of(find(guid))
+
+  def self.time_in(guid)
+    Time.utc(*$~.captures.map(&:to_i)) if guid =~ /\Atag:[^,]+,(\d{4})-(\d{2})-(\d{2}):(\d{2})(\d{2})(\d{2})Z\z/
+  rescue ArgumentError
+    nil
   end
 
   # Copies a post from another file, into its place by date.
@@ -183,7 +188,7 @@ class Feed
     insert(item.deep_clone, before: items.find { |other| time && (theirs = time_of(other)) && theirs <= time })
   end
 
-  # The same feed without any posts, to start a month's file with.
+  # The same feed without any posts, to start an archive with.
   def blank_archive
     archive = Feed.new(to_s, @handle)
     archive.ids.each { |guid| archive.delete(guid) }
