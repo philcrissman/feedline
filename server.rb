@@ -14,6 +14,7 @@
 #   GET    /following          the feeds you follow
 #   POST   /following          follow feeds       { feeds: [{ url, handle }] }
 #   DELETE /following          unfollow a feed    { url }
+#   GET    /fetch?url=…        an ordinary feed, which a browser may not read directly
 #   POST   /publish            publish again, if it failed the first time
 #
 # Signing in uses a passkey. Adding a passkey, editing and deleting all need one
@@ -24,6 +25,7 @@
 require "sinatra/base"
 require "webauthn"
 require_relative "lib/feed"
+require_relative "lib/fetcher"
 require_relative "lib/following"
 require_relative "lib/vault"
 
@@ -45,7 +47,7 @@ class FeedServer < Sinatra::Base
   set :protection, except: %i[http_origin json_csrf remote_token]
 
   class << self
-    attr_reader :feed, :following, :vault, :handle, :origin, :passkeys
+    attr_reader :feed, :fetcher, :following, :vault, :handle, :origin, :passkeys
 
     def configure_from_env
       @handle = Settings.handle
@@ -55,6 +57,7 @@ class FeedServer < Sinatra::Base
       end
 
       @feed = Settings.local_feed
+      @fetcher = Fetcher.new(agent: "Feedline (+#{@origin}/)")
       auth = Settings.setting("FEED_AUTH", "data/auth.json")
       @vault = Vault.new(auth)
       @following = Following.new(File.join(File.dirname(auth), "following.opml"))
@@ -339,6 +342,19 @@ class FeedServer < Sinatra::Base
     signed_in!
     following.remove(input["url"])
     show_following
+  end
+
+  # ---- Reading ordinary feeds ----
+
+  # The answer is JSON, never the page itself: a stranger's HTML served from this address
+  # could act as you.
+  get "/fetch" do
+    signed_in!
+    refuse 422, "That isn't a feed address." unless params["url"].is_a?(String) && params["url"].length <= 2_000
+    page = settings.fetcher.get(params["url"], fresh: params["fresh"] == "1")
+    json url: page.url, text: page.text
+  rescue Fetcher::Failed => e
+    refuse 502, e.message
   end
 
   # ---- When things go wrong ----

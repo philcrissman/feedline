@@ -206,6 +206,16 @@ devices. Anyone you followed before signing in is added to it. It's private, and
 OPML in `following.opml`, next to `FEED_AUTH`. Without the server, each browser keeps its
 own list.
 
+## Ordinary blogs
+
+You can follow any RSS or Atom feed, so this is a feed reader too. Type a blog's address,
+or paste its feed's URL.
+
+Most blogs don't let a web page read them, so your server fetches those for you. Only you
+can use it for this, while you're signed in. It reads public HTTPS sites only, never
+private addresses near the server, and it asks each site again at most every five minutes
+unless you press Refresh.
+
 ## Older posts
 
 `social.xml` keeps your newest 100 posts, so it stays small. Every post is also in an
@@ -222,13 +232,13 @@ six times smaller. The server here does it for you.
 
 - Feeds are cached, so a new post can take a few minutes to reach other people.
 - Deleting removes a post from your feed, but not from anyone's copy of it.
-- A feed that doesn't send the header above can't be read by this page. Most ordinary
-  blogs don't send it. Atom feeds aren't supported either.
+- Without a server of your own, you can only follow feeds that send the header above.
 
 ## Tests
 
 ```sh
 bundle exec ruby test/feed_test.rb
 bundle exec ruby test/posts_test.rb
+bundle exec ruby test/fetcher_test.rb
 bundle exec ruby test/server_test.rb
 ```

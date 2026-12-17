@@ -44,6 +44,7 @@ summary { cursor: pointer; padding: .6rem 0; }
 #subscriptions { list-style: none; margin: 0 0 .5rem; padding: 0; }
 #subscriptions li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .4rem 0; }
 #subscriptions li > div { min-width: 0; overflow-wrap: anywhere; }
+.where { display: block; color: var(--quiet); font-size: .9375rem; }
 .problem { display: block; font-size: .9375rem; }
 article { border-top: 1px solid var(--line); padding: 1rem 0; }
 .by { display: flex; flex-wrap: wrap; gap: 0 .6rem; align-items: baseline; }

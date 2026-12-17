@@ -34,6 +34,23 @@ export async function api(method, path, body) {
   return data;
 }
 
+// Asks your server to read a page that this browser isn't allowed to. A few at a time,
+// because the server has limits of its own.
+const LINE = 6;
+let reading = 0;
+const queue = [];
+
+export async function fetchForMe(url, fresh) {
+  if (reading >= LINE) await new Promise((go) => queue.push(go));
+  else reading += 1;
+  try {
+    return await api("GET", `/fetch?${new URLSearchParams({ url, ...(fresh && { fresh: 1 }) })}`);
+  } finally {
+    if (queue.length) queue.shift()();
+    else reading -= 1;
+  }
+}
+
 // ---- Passkeys ----
 // Browsers want bytes where JSON has base64url text. Newer ones convert by themselves,
 // but not all of them do yet.

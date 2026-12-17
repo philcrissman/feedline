@@ -4,9 +4,11 @@
 // with DOMParser, which doesn't run it, then rebuilt from text and http(s) links only.
 
 import { follow, following, syncFollowing, unfollow } from "./following.js";
-import { edit, ownFeed, remove, reply, signedInAs, startPosting } from "./posting.js";
+import { edit, fetchForMe, ownFeed, remove, reply, signedInAs, startPosting } from "./posting.js";
 
 const ATOM = "http://www.w3.org/2005/Atom";
+const CONTENT = "http://purl.org/rss/1.0/modules/content/";
+const DUBLIN = "http://purl.org/dc/elements/1.1/";
 const THREADING = "http://purl.org/syndication/thread/1.0";
 const LONG = 500;            // characters shown before "Show more"
 const DEFAULT_TTL = 60;      // minutes between checks if a feed doesn't say
@@ -48,7 +50,13 @@ const pageOf = (address) => `#${address.replace(/[%\s]/g, encodeURIComponent)}`;
 
 // ---- Reading feeds ----
 
+// Sites that only your server can read. Remembered, so each isn't tried twice every time.
+const closed = new Set(load("closed", []));
+
 async function get(url, cache = "default") {
+  const { origin } = new URL(url);
+  const throughServer = () => fetchForMe(url, cache === "no-cache");
+  if (closed.has(origin) && signedInAs()) return throughServer();
   try {
     const response = await fetch(url, { cache, credentials: "omit", signal: AbortSignal.timeout(TIMEOUT) });
     const text = await response.text();
@@ -57,14 +65,22 @@ async function get(url, cache = "default") {
   } catch (error) {
     if (error.name === "SiteError") throw error;
     if (error.name === "TimeoutError") throw new Error("Took too long to answer.");
-    // Browsers deliberately don't say which of these it was.
-    throw new Error("Couldn't read it. The site may be down, or may not allow other sites to read it (no CORS header).");
+    // The site may be down, or may not let other sites read it, as most ordinary feeds
+    // don't. Browsers deliberately don't say which.
+    if (signedInAs()) {
+      const page = await throughServer();
+      closed.add(origin);
+      save("closed", [...closed]);
+      return page;
+    }
+    throw new Error("Couldn't read it. The site may be down, or may not let a web page read it. If you run your own server, sign in and it can read it for you.");
   }
 }
 
 function findFeedLink(html, base) {
   const page = new DOMParser().parseFromString(html, "text/html");
-  const link = page.querySelector('link[rel~="alternate"][type="application/rss+xml"][href]');
+  const link = page.querySelector('link[rel~="alternate"][type="application/rss+xml"][href]')
+    ?? page.querySelector('link[rel~="alternate"][type="application/atom+xml"][href]');
   return link && safeUrl(link.getAttribute("href"), base);
 }
 
@@ -87,40 +103,83 @@ async function resolve(input) {
   return { url, handle };
 }
 
+// The part of an RSS or Atom document that holds its posts, or null if it's neither.
 function parseXml(text) {
   const doc = new DOMParser().parseFromString(text.trimStart(), "text/xml");
-  return doc.querySelector("parsererror") ? null : doc.querySelector("rss > channel");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.documentElement;
+  return root.localName === "feed" && root.namespaceURI === ATOM ? root : doc.querySelector("rss > channel");
 }
 
-const childText = (element, name) =>
-  [...element.children].find((c) => c.localName === name && !c.namespaceURI)?.textContent.trim() ?? "";
+const childOf = (element, name, space = null) =>
+  [...element.children].find((c) => c.localName === name && c.namespaceURI === space);
+const childText = (element, name, space) => childOf(element, name, space)?.textContent.trim() ?? "";
 
-const tagDomain = (guid) => /^tag:([^,]+),/.exec(guid)?.[1].toLowerCase() ?? null;
+// The domain in a post ID, if it's the kind of ID that social feeds use. Other feeds have
+// tag IDs too, which often name the software's domain and not the author's.
+const tagDomain = (guid) => /^tag:([^,]+),\d{4}-\d{2}-\d{2}:\d{6}Z$/.exec(guid)?.[1].toLowerCase() ?? null;
+
+const escapeText = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+
+function readRssItem(item, base) {
+  const link = safeUrl(childText(item, "link"), base);
+  return {
+    guid: childText(item, "guid") || link, link,
+    date: childText(item, "pubDate") || childText(item, "date", DUBLIN),
+    updated: childText(item, "updated", ATOM),
+    title: decode(childText(item, "title")),
+    html: childText(item, "description") || childText(item, "encoded", CONTENT),
+    replyTo: childOf(item, "in-reply-to", THREADING)?.getAttribute("ref") || null,
+  };
+}
+
+function readAtomEntry(entry, base) {
+  const link = [...entry.children].find((c) => c.localName === "link" && (c.getAttribute("rel") ?? "alternate") === "alternate");
+  const text = (element) => {
+    const type = element?.getAttribute("type") ?? "text";
+    if (!element) return "";
+    if (type === "xhtml") return new XMLSerializer().serializeToString(element);
+    return type.includes("html") ? element.textContent : escapeText(element.textContent);
+  };
+  const title = childOf(entry, "title", ATOM);
+  return {
+    guid: childText(entry, "id", ATOM), link: safeUrl(link?.getAttribute("href"), base),
+    date: childText(entry, "published", ATOM) || childText(entry, "updated", ATOM),
+    updated: "",   // nearly every Atom entry has this, so it doesn't mean "edited"
+    title: plain(readHtml(text(title), base)),
+    html: text(childOf(entry, "summary", ATOM) ?? childOf(entry, "content", ATOM)),
+    replyTo: null,
+  };
+}
+
+const plain = (parts) => parts.map((p) => p.text).join("").trim();
+
+// RSS titles are meant to be plain text, but many blogs encode them twice.
+const decode = (title) => (/&(#\w+|[a-z]\w*);/i.test(title) ? plain(readHtml(title)) : title);
 
 function parseFeed(text, { url, handle }) {
   const channel = parseXml(text);
-  if (!channel) throw new Error("That isn't a valid RSS feed.");
-  const title = childText(channel, "title") || handle || new URL(url).host;
+  if (!channel) throw new Error("That isn't a feed this can read.");
+  const atom = channel.namespaceURI === ATOM;
+  const title = decode(childText(channel, "title", atom ? ATOM : null)) || handle || new URL(url).host;
   const ttl = Math.max(MIN_TTL, Number(childText(channel, "ttl")) || DEFAULT_TTL);
 
   const posts = [];
-  for (const item of channel.getElementsByTagName("item")) {
-    const link = safeUrl(childText(item, "link"), url);
-    const guid = childText(item, "guid") || link;
-    if (!guid) continue;
+  for (const item of channel.children) {
+    if (item.localName !== (atom ? "entry" : "item")) continue;
+    const post = atom ? readAtomEntry(item, url) : readRssItem(item, url);
+    const date = new Date(post.date);
+    if (!post.guid || isNaN(date)) continue;
     // Someone else's post in this person's feed: don't pass it off as theirs.
-    const domain = tagDomain(guid);
+    const domain = tagDomain(post.guid);
     if (handle && domain && domain !== handle) continue;
 
-    const date = new Date(childText(item, "pubDate"));
-    if (isNaN(date)) continue;
-    const updated = new Date(item.getElementsByTagNameNS(ATOM, "updated")[0]?.textContent);
+    const updated = new Date(post.updated);
     posts.push({
+      ...post, date, author: title, updated: isNaN(updated) ? null : updated,
       // An ID can only be trusted to be unique when it matches the domain it came from.
-      key: handle && domain ? guid : `${url} ${guid}`, updated: isNaN(updated) ? null : updated, guid, link, date, title: childText(item, "title"), author: title,
-      handle: handle ?? new URL(url).host, address: handle ?? url,
-      html: childText(item, "description"), base: url,
-      replyTo: item.getElementsByTagNameNS(THREADING, "in-reply-to")[0]?.getAttribute("ref") || null,
+      key: handle && domain ? post.guid : `${url} ${post.guid}`,
+      handle: handle ?? new URL(url).host, address: handle ?? url, base: url,
     });
   }
   // Links to files with older posts. The main file is kept short. (RFC 5005)
@@ -356,7 +415,10 @@ function drawPost(post, known) {
       render();
     }, "link"));
   }
-  const domain = tagDomain(post.guid);
+  // Only a post with an ID from its own domain can be replied to.
+  const host = new URL(post.base).host;
+  const claimed = tagDomain(post.guid);
+  const domain = claimed && (post.key === post.guid || host === claimed || host.endsWith(`.${claimed}`)) ? claimed : null;
   if (domain && signedInAs()) {
     const excerpt = body.map((p) => p.text).join("").slice(0, 80);
     actions.append(button("Reply", () => reply(post.guid, post.handle, excerpt), "link"));
@@ -475,7 +537,10 @@ function render({ fresh = false } = {}) {
   $("subscriptions").replaceChildren(...following().map((s) => {
     const feed = feeds.get(s.url);
     return el("li", {},
-      el("div", {}, anchor(addressOf(s), pageOf(addressOf(s))), feed?.problem ? el("span", { className: "problem", textContent: feed.problem }) : null),
+      el("div", {},
+        anchor(s.handle ?? feed?.title ?? s.url, pageOf(addressOf(s))),
+        s.handle || !feed?.title || feed.title === s.url ? null : el("span", { className: "where", textContent: s.url }),
+        feed?.problem ? el("span", { className: "problem", textContent: feed.problem }) : null),
       button("Unfollow", (node) => change(node, "status", async () => {
         await unfollow(s.url);
         return `Unfollowed ${addressOf(s)}.`;

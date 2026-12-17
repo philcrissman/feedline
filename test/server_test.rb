@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "minitest/mock"
 require "rack/test"
 require "tmpdir"
 require "webauthn/fake_client"
@@ -180,6 +181,22 @@ class ServerTest < Minitest::Test
     assert_match(/posts belong to example.net, but FEED_HANDLE is other.example/, log)
   end
 
+  def test_reading_an_ordinary_feed
+    register
+    page = Fetcher::Page.new("https://blog.example/feed", "<script>x</script>")
+    FeedServer.fetcher.stub(:get, page) { read "/fetch?url=https://blog.example/" }
+    assert_equal({ "url" => "https://blog.example/feed", "text" => "<script>x</script>" }, reply)
+    assert_equal "application/json", last_response.media_type
+    assert_equal "nosniff", last_response.headers["X-Content-Type-Options"]
+    assert_nil last_response.headers["Access-Control-Allow-Origin"]
+    %w[https://127.0.0.1/ https://localhost/ http://example.org/ https://169.254.169.254/].each do |url|
+      read "/fetch?url=#{url}"
+      assert_equal 502, status, url
+      assert reply["error"]
+    end
+    ["/fetch", "/fetch?url[]=x", "/fetch?url=https://a.example/#{"x" * 2_000}"].each { |path| read(path); assert_equal 422, status, path[0, 30] }
+  end
+
   # ---- Keeping other people out ----
 
   def test_everything_needs_signing_in
@@ -190,7 +207,7 @@ class ServerTest < Minitest::Test
       send_json(method, path, { text: "x" })
       assert_equal 401, status, "#{method} #{path}"
     end
-    ["/posts/#{id}", "/following"].each { |path| read(path); assert_equal 401, status, path }
+    ["/posts/#{id}", "/following", "/fetch?url=https://example.org/"].each { |path| read(path); assert_equal 401, status, path }
   end
 
   def test_other_sites_cannot_use_your_session
