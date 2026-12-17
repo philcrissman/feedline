@@ -10,6 +10,9 @@
 #   GET    /posts/:id          a post's text, to edit it
 #   PATCH  /posts/:id          change a post      { text }
 #   DELETE /posts/:id          remove a post
+#   GET    /following          the feeds you follow
+#   POST   /following          follow feeds       { feeds: [{ url, handle }] }
+#   DELETE /following          unfollow a feed    { url }
 #   POST   /publish            publish again, if it failed the first time
 #
 # Signing in uses a passkey. Adding a passkey, editing and deleting all need one
@@ -20,6 +23,7 @@
 require "sinatra/base"
 require "webauthn"
 require_relative "lib/feed"
+require_relative "lib/following"
 require_relative "lib/vault"
 
 class FeedServer < Sinatra::Base
@@ -38,7 +42,7 @@ class FeedServer < Sinatra::Base
   set :protection, except: %i[http_origin json_csrf remote_token]
 
   class << self
-    attr_reader :feed, :vault, :handle, :origin, :passkeys
+    attr_reader :feed, :following, :vault, :handle, :origin, :passkeys
 
     def configure_from_env
       @handle = Settings.handle
@@ -48,7 +52,9 @@ class FeedServer < Sinatra::Base
       end
 
       @feed = Settings.local_feed
-      @vault = Vault.new(Settings.setting("FEED_AUTH", "data/auth.json"))
+      auth = Settings.setting("FEED_AUTH", "data/auth.json")
+      @vault = Vault.new(auth)
+      @following = Following.new(File.join(File.dirname(auth), "following.opml"))
       @passkeys = WebAuthn::RelyingParty.new(origin: @origin, id: URI(@origin).host, name: "#{@handle} feed")
       prepare
       self
@@ -66,6 +72,7 @@ class FeedServer < Sinatra::Base
   helpers do
     def feed = settings.feed
     def vault = settings.vault
+    def following = settings.following
     def passkeys = settings.passkeys
     def session_now = @session_now ||= vault.session(cookie("session"))
 
@@ -128,6 +135,8 @@ class FeedServer < Sinatra::Base
       json signed_in: true, handle: settings.handle
     end
 
+    def show_following = json(following: following.list.map(&:to_h))
+
     # A post that's saved but not online yet is still a success, with a warning.
     def publish(result = {})
       feed.publish
@@ -188,7 +197,7 @@ class FeedServer < Sinatra::Base
 
   get("/timeline.html") { page "timeline.html", "text/html" }
   get("/timeline.css") { page "timeline.css", "text/css" }
-  get(%r{/(timeline|posting)\.js}) { |name| page "#{name}.js", "text/javascript" }
+  get(%r{/(timeline|posting|following)\.js}) { |name| page "#{name}.js", "text/javascript" }
 
   # ---- Signing in ----
 
@@ -277,6 +286,28 @@ class FeedServer < Sinatra::Base
   post "/publish" do
     signed_in!
     publish
+  end
+
+  # ---- Who you follow ----
+
+  get "/following" do
+    signed_in!
+    show_following
+  end
+
+  # Takes several at once, so a browser can hand over the list it kept before you signed in.
+  post "/following" do
+    signed_in!
+    entries = Array(input["feeds"]).filter_map { |data| Following::Entry.from(data) }
+    refuse 422, "That isn't a feed address." if entries.empty?
+    following.add(entries) or refuse 422, "You can follow up to #{Following::LIMIT} feeds."
+    show_following
+  end
+
+  delete "/following" do
+    signed_in!
+    following.remove(input["url"])
+    show_following
   end
 
   # ---- When things go wrong ----

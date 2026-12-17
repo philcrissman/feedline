@@ -5,6 +5,7 @@
 require "cgi"
 require "rexml/document"
 require "time"
+require_relative "safe_file"
 
 class Failure < StandardError; end
 class NotPublished < Failure; end
@@ -45,10 +46,8 @@ class LocalFeed
     raise Failure, "There's no feed at #{@path} yet. Run `init` first."
   end
 
-  # Writes a new file and swaps it in, so a crash can't leave half a feed.
   def write(xml)
-    File.write("#{@path}.new", xml)
-    File.rename("#{@path}.new", @path)
+    SafeFile.write(@path, xml)
   rescue SystemCallError => e
     raise Failure, "Couldn't save the feed: #{e.message}"
   end
@@ -66,12 +65,7 @@ class LocalFeed
 
   private
 
-  def locked
-    File.open("#{@path}.lock", File::RDWR | File::CREAT) do |file|
-      file.flock(File::LOCK_EX)
-      yield
-    end
-  end
+  def locked(&) = SafeFile.lock(@path, &)
 
   def run(command)
     command.nil? || system(command, chdir: File.dirname(@path), out: :err)

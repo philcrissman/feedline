@@ -133,11 +133,23 @@ The server understands both commands as well, so it can publish your feed to ano
 ./post.rb publish    # try again if publishing failed
 ```
 
+## Finding people
+
+- Click a name to see that person's posts, whether or not you follow them, and follow or
+  unfollow them there. The page has its own address, such as `timeline.html#example.net`,
+  so you can share it.
+- Write `@example.net` in a post to mention someone. It becomes a link to their page.
+  Nothing is fetched from their domain until somebody clicks it.
+
+With the server, the list of who you follow is kept there, so it's the same on all your
+devices. Anyone you followed before signing in is added to it. It's private, and stored as
+OPML in `following.opml`, next to `FEED_AUTH`. Without the server, each browser keeps its
+own list.
+
 ## Good to know
 
 - Feeds are cached, so a new post can take a few minutes to reach other people.
 - Deleting removes a post from your feed, but not from anyone's copy of it.
-- Who you follow is saved in your browser, so each device has its own list.
 - A feed that doesn't send the header above can't be read by this page. Most ordinary
   blogs don't send it. Atom feeds aren't supported either.
 

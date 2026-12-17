@@ -37,9 +37,9 @@ button:disabled { opacity: .6; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 0 1rem; }
 #account p { margin: 0 0 .5rem; }
 #account .row { padding-bottom: .75rem; }
-#status:empty { display: none; }
+#status:empty, #person-status:empty { display: none; }
 #status { margin: .4rem 0 0; color: var(--quiet); }
-#status.bad, .problem { color: var(--bad); }
+#status.bad, #person-status.bad, .problem { color: var(--bad); }
 summary { cursor: pointer; padding: .6rem 0; }
 #subscriptions { list-style: none; margin: 0 0 .5rem; padding: 0; }
 #subscriptions li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .4rem 0; }
@@ -48,6 +48,15 @@ summary { cursor: pointer; padding: .6rem 0; }
 article { border-top: 1px solid var(--line); padding: 1rem 0; }
 .by { display: flex; flex-wrap: wrap; gap: 0 .6rem; align-items: baseline; }
 .name { font-weight: 650; }
+.name a { color: inherit; text-decoration: none; }
+.name a:hover { text-decoration: underline; }
+#person { border-top: 1px solid var(--line); margin-top: 1.25rem; padding: .75rem 0 1rem; }
+#person p { margin: 0; }
+#person .row { margin: .75rem 0 .25rem; }
+#person .row > div { min-width: 0; overflow-wrap: anywhere; }
+#person h2 { font-size: 1.375rem; margin: 0; outline: none; }
+#person-follow { flex: none; }
+.between { justify-content: space-between; align-items: center; }
 .handle, time { color: var(--quiet); font-size: .9375rem; }
 time { margin-left: auto; }
 h2 { font-size: 1.125rem; margin: .4rem 0 0; }
@@ -57,3 +66,5 @@ h2 { font-size: 1.125rem; margin: .4rem 0 0; }
 .link { border: 0; padding: 0; color: var(--accent); text-decoration: underline; font-size: .9375rem; min-height: 2rem; }
 .empty { color: var(--quiet); border-top: 1px solid var(--line); padding-top: 1rem; }
 .danger { color: var(--bad); font-weight: 650; }
+/* On someone's page, leave room for them: no new post box unless you're replying. */
+.visiting #account, .visiting #composer:not(.aimed) { display: none; }

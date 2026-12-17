@@ -37,6 +37,18 @@
 </form>
 <p id="posting-status" role="status"></p>
 
+<section id="person" hidden>
+  <p><a href="#">Back to timeline</a></p>
+  <div class="row between">
+    <div>
+      <h2 id="person-name" tabindex="-1"></h2>
+      <p id="person-address" class="handle"></p>
+    </div>
+    <button type="button" id="person-follow" hidden></button>
+  </div>
+  <p id="person-status" role="status"></p>
+</section>
+
 <details id="following">
   <summary>Following <span id="count">0</span></summary>
   <form id="follow">

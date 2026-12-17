@@ -17,7 +17,7 @@ class Refused extends Error {
   }
 }
 
-async function api(method, path, body) {
+export async function api(method, path, body) {
   let response;
   try {
     response = await fetch(path, {
@@ -124,6 +124,7 @@ function draw() {
   $("setup").hidden = on || !session.needs_setup;
   // Keep a half-written post on screen if the session ends, so it isn't lost.
   $("composer").hidden = !on && !$("text").value;
+  $("composer").classList.toggle("aimed", !!target);
   $("send").disabled = !on;
   $("account").hidden = !on;
   $("who").textContent = on ? `You're posting as ${session.handle}.` : "";

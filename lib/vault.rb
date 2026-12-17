@@ -5,6 +5,7 @@ require "fileutils"
 require "json"
 require "openssl"
 require "securerandom"
+require_relative "safe_file"
 
 # Who may post: passkeys, signed-in sessions and the setup code, in one private file.
 #
@@ -127,13 +128,11 @@ class Vault
   end
 
   def update
-    File.open("#{@path}.lock", File::RDWR | File::CREAT, 0o600) do |lock|
-      lock.flock(File::LOCK_EX)
+    SafeFile.lock(@path, perm: 0o600) do
       data = File.exist?(@path) ? JSON.parse(File.read(@path)) : blank
       result = yield data
       %w[sessions used].each { |kind| data[kind].reject! { |_, v| (v.is_a?(Hash) ? v["expires"] : v) <= now } }
-      File.write("#{@path}.new", JSON.pretty_generate(data), perm: 0o600)
-      File.rename("#{@path}.new", @path)
+      SafeFile.write(@path, JSON.pretty_generate(data), perm: 0o600)
       result
     end
   end
