@@ -3,6 +3,9 @@
 // Posts come from strangers, so nothing here ever uses innerHTML. Feed HTML is read
 // with DOMParser, which doesn't run it, then rebuilt from text and http(s) links only.
 
+import { edit, remove, reply, signedInAs, startPosting } from "./posting.js";
+
+const ATOM = "http://www.w3.org/2005/Atom";
 const THREADING = "http://purl.org/syndication/thread/1.0";
 const LONG = 500;            // characters shown before "Show more"
 const DEFAULT_TTL = 60;      // minutes between checks if a feed doesn't say
@@ -25,6 +28,11 @@ const firstSeen = load("firstSeen", {});         // when future-dated posts firs
 const feeds = new Map();                         // url -> { title, ttl, posts, checked, problem }
 const parents = new Map();                       // post ID -> post, "loading" or "missing"
 const expanded = new Set();
+let confirming = null;                           // the post whose Delete button was just pressed
+let own = null;                                  // your own feed, while you're signed in
+
+// Your server always has your newest posts, even if the public copy is somewhere else.
+const sources = () => (own && !subscriptions.some((s) => s.url === own.url) ? [...subscriptions, own] : subscriptions);
 
 // ---- Reading feeds ----
 
@@ -93,8 +101,10 @@ function parseFeed(text, { url, handle }) {
 
     const date = new Date(childText(item, "pubDate"));
     if (isNaN(date)) continue;
+    const updated = new Date(item.getElementsByTagNameNS(ATOM, "updated")[0]?.textContent);
     posts.push({
-      key: `${url} ${guid}`, guid, link, date, title: childText(item, "title"), author: title,
+      // An ID can only be trusted to be unique when it matches the domain it came from.
+      key: handle && domain ? guid : `${url} ${guid}`, updated: isNaN(updated) ? null : updated, guid, link, date, title: childText(item, "title"), author: title,
       handle: handle ?? new URL(url).host,
       body: readHtml(childText(item, "description"), url),
       replyTo: item.getElementsByTagNameNS(THREADING, "in-reply-to")[0]?.getAttribute("ref") || null,
@@ -128,7 +138,7 @@ async function refreshFeed(subscription, cache) {
 }
 
 async function refresh({ all = false } = {}) {
-  const due = subscriptions.filter(({ url }) => {
+  const due = sources().filter(({ url }) => {
     const feed = feeds.get(url);
     return all || !feed || Date.now() - feed.checked >= feed.ttl * 60_000;
   });
@@ -222,7 +232,8 @@ function drawByline(post) {
   return el("div", { className: "by" },
     el("span", { className: "name", textContent: post.author }),
     post.author === post.handle ? null : el("span", { className: "handle", textContent: post.handle }),
-    el("time", { dateTime: when.toISOString(), textContent: clock.format(when) }));
+    el("time", { dateTime: when.toISOString(), textContent: clock.format(when) + (post.updated ? ", edited" : ""),
+      title: post.updated ? `Edited ${clock.format(post.updated)}` : "" }));
 }
 
 function drawParent(guid, known) {
@@ -260,24 +271,39 @@ function drawPost(post, known) {
     post.replyTo ? drawParent(post.replyTo, known) : null,
     post.title ? el("h2", {}, post.link ? anchor(post.title, post.link) : post.title) : null,
     drawBody(post.body, open ? Infinity : LONG));
+  const actions = el("div", { className: "actions" });
   if (length > LONG) {
-    article.append(button(open ? "Show less" : "Show more", () => {
+    actions.append(button(open ? "Show less" : "Show more", () => {
       open ? expanded.delete(post.key) : expanded.add(post.key);
       render();
-    }, "link"), " ");
+    }, "link"));
   }
-  if (tagDomain(post.guid)) article.append(button("Copy ID to reply", (node) => copyId(post.guid, node), "link"));
+  const domain = tagDomain(post.guid);
+  if (domain && signedInAs()) {
+    const excerpt = post.body.map((p) => p.text).join("").slice(0, 80);
+    actions.append(button("Reply", () => reply(post.guid, post.handle, excerpt), "link"));
+  } else if (domain) {
+    actions.append(button("Copy ID to reply", (node) => copyId(post.guid, node), "link"));
+  }
+  if (domain && domain === signedInAs() && post.key === post.guid) {
+    actions.append(button("Edit", (node) => edit(post.guid, node), "link"));
+    actions.append(confirming === post.key
+      ? button("Delete for good", (node) => { confirming = null; remove(post.guid, node); }, "link danger")
+      : button("Delete", () => { confirming = post.key; render(); }, "link"));
+    if (confirming === post.key) actions.append(button("Keep it", () => { confirming = null; render(); }, "link"));
+  }
+  article.append(actions);
   return article;
 }
 
 function render() {
-  const posts = [...new Map(subscriptions.flatMap(({ url }) => feeds.get(url)?.posts ?? []).map((p) => [p.key, p])).values()]
+  const posts = [...new Map(sources().flatMap(({ url }) => feeds.get(url)?.posts ?? []).map((p) => [p.key, p])).values()]
     .map((post) => [sortTime(post), post]).sort((a, b) => b[0] - a[0]).map(([, post]) => post);
   const known = new Map(posts.filter((p) => tagDomain(p.guid)).map((p) => [p.guid, p]));
 
   $("timeline").replaceChildren(...(posts.length
     ? posts.map((post) => drawPost(post, known))
-    : [el("p", { className: "empty", textContent: subscriptions.length ? "No posts yet." : "Follow someone and their posts will show up here." })]));
+    : [el("p", { className: "empty", textContent: sources().length ? "No posts yet." : "Follow someone and their posts will show up here." })]));
 
   $("count").textContent = subscriptions.length;
   $("subscriptions").replaceChildren(...subscriptions.map((s) => {
@@ -327,7 +353,17 @@ $("refresh").addEventListener("click", async () => {
   $("refresh").disabled = false;
 });
 
+// After signing in or out, or changing a post: show your own feed as it is now.
+async function catchUp() {
+  const handle = signedInAs();
+  own = handle ? { url: new URL("/social.xml", location.href).href, handle } : null;
+  if (own) await refreshFeed(own, "no-cache");
+  render();
+}
+
+$("following").open = !subscriptions.length;
 render();
+startPosting(catchUp).then((found) => found && catchUp());
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
