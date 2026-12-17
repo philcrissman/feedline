@@ -9,6 +9,8 @@
 
 set -e
 cd /app
+# Where the Dockerfile put the gems. Set here too, for `fly ssh console`.
+export BUNDLE_PATH=/app/vendor/bundle BUNDLE_WITHOUT=test
 
 # On Fly, the app's own address is a good default for both of these.
 if [ -z "$FEED_ORIGIN" ] && [ -n "$FLY_APP_NAME" ]; then FEED_ORIGIN="https://$FLY_APP_NAME.fly.dev"; fi

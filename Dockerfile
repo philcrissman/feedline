@@ -3,11 +3,14 @@ FROM ruby:3.3-slim AS gems
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev pkg-config
 WORKDIR /app
 COPY Gemfile Gemfile.lock* ./
-RUN bundle config set --local without test && bundle config set --local path vendor/bundle && bundle install
+# Not `bundle config --local`: this image keeps that outside /app, so it wouldn't be copied.
+ENV BUNDLE_PATH=/app/vendor/bundle BUNDLE_WITHOUT=test
+RUN bundle install
 
 FROM ruby:3.3-slim
 RUN useradd --create-home feed
 WORKDIR /app
+ENV BUNDLE_PATH=/app/vendor/bundle BUNDLE_WITHOUT=test
 COPY --from=gems /app ./
 COPY config.ru server.rb ./
 COPY config ./config
