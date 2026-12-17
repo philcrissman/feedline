@@ -66,10 +66,21 @@ class FeedServer < Sinatra::Base
     def prepare
       @feed.pull unless @feed.exist?
       @feed.create(Feed.blank(@handle, Settings.name).to_s) unless @feed.exist?
+      warn_about_old_handle
       return unless @vault.empty?
 
       warn "No passkey yet. Open #{@origin}/timeline.html and enter this setup code: #{@vault.new_setup_code}"
     end
+  end
+
+  # IDs contain the handle, and clients ignore posts whose ID names someone else.
+  def self.warn_about_old_handle
+    id = Feed.new(@feed.read, @handle).ids.compact.first or return
+    old = id[/\Atag:([^,]+),/, 1]
+    return if old.nil? || old == @handle
+
+    warn "WARNING: these posts belong to #{old}, but FEED_HANDLE is #{@handle}, so other people won't see them. " \
+         "Change it back, or begin a new feed. The README explains how."
   end
 
   helpers do

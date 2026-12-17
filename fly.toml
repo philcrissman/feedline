@@ -1,0 +1,35 @@
+# Settings for fly.io. `fly launch` adds the app's name and region.
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  # To use your own domain, fill these in. See the README.
+  # FEED_NAME = "Your Name"
+  # FEED_HANDLE = "example.net"
+  # FEED_ORIGIN = "https://social.example.net"
+
+# Your posts, passkeys and the list of who you follow.
+[mounts]
+  source = "data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stay awake, so nobody has to wait to read your feed. Each machine has its own disk,
+  # so there should only ever be one.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+
+  [[http_service.checks]]
+    path = "/"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
