@@ -7,7 +7,8 @@
 #   post.rb "Hello, web."             add a post
 #   post.rb reply TAG "Agreed."       reply to the post with this ID
 #   post.rb edit TAG "Better."        change a post
-#   post.rb list                      show your posts and their IDs
+#   post.rb list                      show your newest posts and their IDs
+#   post.rb list 2026-12              show a month's posts
 #   post.rb delete TAG                remove a post
 #   post.rb publish                   publish again, if it failed the first time
 #
@@ -47,15 +48,18 @@ def main(args)
   raise Failure, "Put quotes around the post." if args.size > 1
 
   if command == "list"
-    return Feed.new(local.read, handle).list.each { |guid, text| puts "#{guid}\n  #{text.gsub("\n", "\n  ")}" }
+    month = args.first
+    raise Failure, "Write the month like 2026-12." unless month.nil? || month.match?(LocalFeed::MONTH)
+
+    return Feed.new(local.read(month), handle).list.each { |guid, text| puts "#{guid}\n  #{text.gsub("\n", "\n  ")}" }
   end
 
   text = args.first || $stdin.read unless command == "delete"
-  done = local.change(handle) do |feed|
+  done = local.change(handle) do |posts|
     case command
-    when "delete" then feed.delete(target) && "Deleted #{target}"
-    when "edit" then feed.edit(target, text); "Edited #{target}"
-    else "Posted #{feed.add(text, reply_to: target)}"
+    when "delete" then posts.delete(target) && "Deleted #{target}"
+    when "edit" then posts.edit(target, text); "Edited #{target}"
+    else "Posted #{posts.add(text, reply_to: target)}"
     end
   end
   local.publish

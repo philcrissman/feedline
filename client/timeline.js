@@ -4,7 +4,7 @@
 // with DOMParser, which doesn't run it, then rebuilt from text and http(s) links only.
 
 import { follow, following, syncFollowing, unfollow } from "./following.js";
-import { edit, remove, reply, signedInAs, startPosting } from "./posting.js";
+import { edit, ownFeed, remove, reply, signedInAs, startPosting } from "./posting.js";
 
 const ATOM = "http://www.w3.org/2005/Atom";
 const THREADING = "http://purl.org/syndication/thread/1.0";
@@ -12,6 +12,10 @@ const LONG = 500;            // characters shown before "Show more"
 const DEFAULT_TTL = 60;      // minutes between checks if a feed doesn't say
 const MIN_TTL = 5;
 const TIMEOUT = 15_000;
+const AT_ONCE = 20;          // feeds being fetched at the same time
+const PAGE = 100;            // posts added by "Show older posts"
+const REDRAW = 300;          // milliseconds between redraws while feeds are arriving
+const ARCHIVES = 24;         // files to open in search of older posts, before asking again
 
 const $ = (id) => document.getElementById(id);
 
@@ -28,6 +32,9 @@ const firstSeen = load("firstSeen", {});         // when future-dated posts firs
 const feeds = new Map();                         // url -> { title, ttl, posts, checked, problem }
 const parents = new Map();                       // post ID -> post, "loading" or "missing"
 const expanded = new Set();
+const fetching = new Map();                      // url -> the fetch that's already under way
+let waiting = 0;                                 // feeds still to arrive
+let shown = new Set();                           // posts on the page now. See `choose`.
 let confirming = null;                           // the post whose Delete button was just pressed
 let own = null;                                  // your own feed, while you're signed in
 let visiting = null;                             // { address, subscription, feed, problem }, on a person's page
@@ -42,16 +49,17 @@ const pageOf = (address) => `#${address.replace(/[%\s]/g, encodeURIComponent)}`;
 // ---- Reading feeds ----
 
 async function get(url, cache = "default") {
-  let response;
   try {
-    response = await fetch(url, { cache, credentials: "omit", signal: AbortSignal.timeout(TIMEOUT) });
+    const response = await fetch(url, { cache, credentials: "omit", signal: AbortSignal.timeout(TIMEOUT) });
+    const text = await response.text();
+    if (response.ok) return { text, url: response.url };
+    throw Object.assign(new Error(`The site answered with an error (${response.status}).`), { name: "SiteError" });
   } catch (error) {
+    if (error.name === "SiteError") throw error;
     if (error.name === "TimeoutError") throw new Error("Took too long to answer.");
     // Browsers deliberately don't say which of these it was.
     throw new Error("Couldn't read it. The site may be down, or may not allow other sites to read it (no CORS header).");
   }
-  if (!response.ok) throw new Error(`The site answered with an error (${response.status}).`);
-  return { text: await response.text(), url: response.url };
 }
 
 function findFeedLink(html, base) {
@@ -111,46 +119,85 @@ function parseFeed(text, { url, handle }) {
       // An ID can only be trusted to be unique when it matches the domain it came from.
       key: handle && domain ? guid : `${url} ${guid}`, updated: isNaN(updated) ? null : updated, guid, link, date, title: childText(item, "title"), author: title,
       handle: handle ?? new URL(url).host, address: handle ?? url,
-      body: readHtml(childText(item, "description"), url),
+      html: childText(item, "description"), base: url,
       replyTo: item.getElementsByTagNameNS(THREADING, "in-reply-to")[0]?.getAttribute("ref") || null,
     });
   }
-  return { title, ttl, posts };
+  // Links to files with older posts. The main file is kept short. (RFC 5005)
+  const linked = (rel) => [...channel.children].find((c) => c.namespaceURI === ATOM && c.localName === "link" && c.getAttribute("rel") === rel);
+  return { title, ttl, posts, older: safeUrl(linked("prev-archive")?.getAttribute("href"), url), archived: !!linked("archives") };
 }
 
+// The file with every post from a month: social.xml becomes social-2026-12.xml.
+function monthUrl(feedUrl, guid) {
+  const month = /^tag:[^,]+,(\d{4}-\d{2})-/.exec(guid)?.[1];
+  const url = new URL(feedUrl);
+  url.pathname = url.pathname.replace(/(\.[^./]*)?$/, (extension) => `-${month}${extension}`);
+  return url.href;
+}
+
+// A post's text, worked out the first time it's needed. Most posts are never drawn.
+const bodyOf = (post) => (post.body ??= readHtml(post.html, post.base));
+
 // A post from the future sorts by when it was first seen, so nobody can pin themselves to the top.
-function sortTime(post, now = Date.now()) {
-  if (post.date <= now && !firstSeen[post.key]) return +post.date;
-  if (!firstSeen[post.key]) {
+function sortTime(post) {
+  if (post.time) return post.time;
+  const now = Date.now();
+  if (post.date > now && !firstSeen[post.key]) {
     firstSeen[post.key] = now;
     save("firstSeen", firstSeen);
   }
-  return Math.min(+post.date, firstSeen[post.key]);
+  return (post.time = Math.min(+post.date, firstSeen[post.key] ?? Infinity));
 }
 
-async function refreshFeed(subscription, cache) {
-  const previous = feeds.get(subscription.url);
-  try {
-    const { text } = await get(subscription.url, cache);
-    feeds.set(subscription.url, { ...parseFeed(text, subscription), checked: Date.now(), problem: null });
-  } catch (error) {
-    // Keep showing what we had.
-    feeds.set(subscription.url, {
-      title: subscription.handle ?? subscription.url, ttl: DEFAULT_TTL, posts: [],
-      ...previous, checked: Date.now(), problem: error.message,
-    });
-  }
+function refreshFeed(subscription, cache) {
+  const { url } = subscription;
+  const fetched = fetching.get(url) ?? (async () => {
+    const previous = feeds.get(url);
+    try {
+      const { text } = await get(url, cache);
+      feeds.set(url, { ...parseFeed(text, subscription), checked: Date.now(), problem: null });
+    } catch (error) {
+      // Keep showing what we had.
+      feeds.set(url, {
+        title: addressOf(subscription), ttl: DEFAULT_TTL, posts: [],
+        ...previous, checked: Date.now(), problem: error.message,
+      });
+    } finally {
+      fetching.delete(url);
+    }
+  })();
+  fetching.set(url, fetched);
+  return fetched;
 }
 
+// Fetches a few feeds at a time, and shows each one's posts as it arrives. A site that's
+// down only holds up its own place in the line.
 async function refresh({ all = false } = {}) {
   const due = sources().filter(({ url }) => {
     const feed = feeds.get(url);
-    return all || !feed || Date.now() - feed.checked >= feed.ttl * 60_000;
+    return !fetching.has(url) && (all || !feed || Date.now() - feed.checked >= feed.ttl * 60_000);
   });
-  if (!due.length) return;
-  // "no-cache" still lets the server answer "not modified", so a manual refresh stays cheap.
-  await Promise.all(due.map((s) => refreshFeed(s, all ? "no-cache" : "default")));
-  render();
+  // Any that failed last time go to the back.
+  due.sort((a, b) => !!feeds.get(a.url)?.problem - !!feeds.get(b.url)?.problem);
+  waiting += due.length;
+  const worker = async () => {
+    for (let next = due.shift(); next; next = due.shift()) {
+      // "no-cache" still lets the server answer "not modified", so a manual refresh stays cheap.
+      await refreshFeed(next, all ? "no-cache" : "default");
+      waiting -= 1;
+      renderSoon();
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+}
+
+let redraw = null;
+function renderSoon() {
+  redraw ??= setTimeout(() => {
+    redraw = null;
+    render();
+  }, REDRAW);
 }
 
 async function loadParent(guid) {
@@ -158,8 +205,14 @@ async function loadParent(guid) {
   render();
   try {
     const subscription = await resolve(tagDomain(guid));
-    const { text } = await get(subscription.url);
-    parents.set(guid, parseFeed(text, subscription).posts.find((p) => p.guid === guid) ?? "missing");
+    const look = async (url) => {
+      const feed = parseFeed((await get(url)).text, { ...subscription, url });
+      return { feed, post: feed.posts.find((p) => p.guid === guid) };
+    };
+    const { feed, post } = await look(subscription.url);
+    // An older post has moved to its month's file, and its ID says which month.
+    const found = post ?? (feed.archived ? (await look(monthUrl(subscription.url, guid))).post : null);
+    parents.set(guid, found ?? "missing");
   } catch {
     parents.set(guid, "missing");
   }
@@ -257,7 +310,7 @@ function drawByline(post) {
 function drawParent(guid, known) {
   const parent = known.get(guid) ?? parents.get(guid);
   const domain = tagDomain(guid);
-  if (parent?.body) return el("div", { className: "parent" }, drawByline(parent), drawBody(parent.body, 200));
+  if (parent?.guid) return el("div", { className: "parent" }, drawByline(parent), drawBody(bodyOf(parent), 200));
   const box = el("div", { className: "parent" });
   if (parent === "loading") box.append(`Loading the post from ${domain}…`);
   else if (parent === "missing") box.append("In reply to a post from ", anchor(domain, pageOf(domain)), " that couldn't be found.");
@@ -282,13 +335,14 @@ async function copyId(guid, node) {
 }
 
 function drawPost(post, known) {
-  const length = post.body.reduce((sum, p) => sum + p.text.length, 0);
+  const body = bodyOf(post);
+  const length = body.reduce((sum, p) => sum + p.text.length, 0);
   const open = expanded.has(post.key);
   const article = el("article", {},
     drawByline(post),
     post.replyTo ? drawParent(post.replyTo, known) : null,
     post.title ? el("h2", {}, post.link ? anchor(post.title, post.link) : post.title) : null,
-    drawBody(post.body, open ? Infinity : LONG));
+    drawBody(body, open ? Infinity : LONG));
   const actions = el("div", { className: "actions" });
   if (length > LONG) {
     actions.append(button(open ? "Show less" : "Show more", () => {
@@ -298,7 +352,7 @@ function drawPost(post, known) {
   }
   const domain = tagDomain(post.guid);
   if (domain && signedInAs()) {
-    const excerpt = post.body.map((p) => p.text).join("").slice(0, 80);
+    const excerpt = body.map((p) => p.text).join("").slice(0, 80);
     actions.append(button("Reply", () => reply(post.guid, post.handle, excerpt), "link"));
   } else if (domain) {
     actions.append(button("Copy ID to reply", (node) => copyId(post.guid, node), "link"));
@@ -314,17 +368,98 @@ function drawPost(post, known) {
   return article;
 }
 
-function render() {
-  const all = [...new Map(sources().flatMap(({ url }) => feeds.get(url)?.posts ?? []).map((p) => [p.key, p])).values()];
-  const shown = visiting ? visiting.feed?.posts ?? [] : all;
-  const posts = shown.map((post) => [sortTime(post), post]).sort((a, b) => b[0] - a[0]).map(([, post]) => post);
-  const known = new Map([...all, ...posts].filter((p) => p.key === p.guid).map((p) => [p.guid, p]));
+// ---- Choosing what's on the page ----
 
-  const nothing = visiting ? (visiting.feed ? "No posts yet." : "")
-    : sources().length ? "No posts yet." : "Follow someone and their posts will show up here.";
-  $("timeline").replaceChildren(...(posts.length
-    ? posts.map((post) => drawPost(post, known))
-    : nothing ? [el("p", { className: "empty", textContent: nothing })] : []));
+// Newest first. Someone's own page has only their posts.
+function candidates() {
+  const posts = visiting ? visiting.feed?.posts ?? [] : sources().flatMap(({ url }) => feeds.get(url)?.posts ?? []);
+  return [...new Map(posts.map((post) => [post.key, post])).values()].sort((a, b) => sortTime(b) - sortTime(a));
+}
+
+// Posts arrive while you read. At the top of the page they simply appear. Further down,
+// that would move what you're reading, so they wait behind a button.
+const reading = () => scrollY > 80 || $("timeline").contains(document.activeElement);
+
+function choose({ fresh }) {
+  const all = candidates();
+  if (fresh || !shown.size || visiting || !reading()) {
+    shown = new Set(all.slice(0, Math.max(PAGE, shown.size)).map((p) => p.key));
+  }
+  const posts = all.filter((p) => shown.has(p.key));
+  const last = all.indexOf(posts.at(-1));
+  return { all, posts, last, arrived: last + 1 - posts.length };
+}
+
+async function showOlder() {
+  const { all, last } = choose({});
+  let next = all.slice(last + 1, last + 1 + PAGE);
+  if (!next.length && visiting?.feed.older) next = await loadOlder(visiting);
+  next.forEach((post) => shown.add(post.key));
+  render();
+}
+
+// Opens a person's older files, one at a time, until there's something new to show.
+async function loadOlder(page) {
+  const { feed, subscription } = page;
+  page.opened ??= new Set();
+  for (let i = 0; i < ARCHIVES && feed.older && !page.opened.has(feed.older); i += 1) {
+    const archive = parseFeed((await get(feed.older)).text, { ...subscription, url: feed.older });
+    page.opened.add(feed.older);
+    const have = new Set(feed.posts.map((p) => p.guid));
+    const found = archive.posts.filter((p) => !have.has(p.guid));
+    feed.posts = [...feed.posts, ...found];
+    feed.older = archive.older;
+    if (found.length) return found.sort((a, b) => sortTime(b) - sortTime(a)).slice(0, PAGE);
+  }
+  if (page.opened.has(feed.older)) feed.older = null;   // going round in circles
+  return [];
+}
+
+// The posts being replied to, if they're in a feed you follow or on this page. The key
+// only matches the ID when the post came from the domain in it, so fakes don't count.
+function originals(posts) {
+  const wanted = new Set(posts.map((p) => p.replyTo).filter(Boolean));
+  const found = new Map();
+  const look = (post) => { if (wanted.has(post.guid) && post.key === post.guid) found.set(post.guid, post); };
+  if (wanted.size) for (const { url } of sources()) feeds.get(url)?.posts.forEach(look);
+  if (wanted.size) visiting?.feed?.posts.forEach(look);
+  return found;
+}
+
+// Leaves posts that haven't changed alone, so redrawing doesn't lose your place.
+const drawn = new Map();   // post key -> { signature, node }
+
+function place(posts, known) {
+  const nodes = posts.map((post) => {
+    const parent = post.replyTo && (known.get(post.replyTo) ?? parents.get(post.replyTo));
+    const signature = JSON.stringify([post.html, post.title, post.author, post.updated, sortTime(post), expanded.has(post.key),
+      confirming === post.key, signedInAs(), parent?.guid ? [parent.html, parent.author] : parent]);
+    const before = drawn.get(post.key);
+    if (before?.signature === signature) return before.node;
+    const node = drawPost(post, known);
+    drawn.set(post.key, { signature, node });
+    return node;
+  });
+  const keep = new Set(nodes);
+  for (const [key, { node }] of drawn) if (!keep.has(node)) drawn.delete(key);
+  for (const node of [...$("timeline").children]) if (!keep.has(node)) node.remove();
+  nodes.forEach((node, i) => {
+    const there = $("timeline").children[i];
+    if (there !== node) $("timeline").insertBefore(node, there ?? null);
+  });
+}
+
+// Pass fresh to bring in anything that's waiting, wherever the reader is on the page.
+function render({ fresh = false } = {}) {
+  const { all, posts, last, arrived } = choose({ fresh });
+  place(posts, originals(posts));
+
+  $("empty").hidden = !!posts.length || (visiting && !visiting.feed);
+  $("empty").textContent = waiting && !visiting ? "Loading…"
+    : visiting || sources().length ? "No posts yet." : "Follow someone and their posts will show up here.";
+  $("arrived").hidden = !arrived;
+  $("arrived").textContent = arrived === 1 ? "1 new post" : `${arrived} new posts`;
+  $("older").hidden = !(last + 1 < all.length || visiting?.feed?.older);
 
   $("following").hidden = !!visiting;
   $("person").hidden = !visiting;
@@ -364,6 +499,7 @@ async function route() {
   let address = location.hash.slice(1);
   try { address = decodeURIComponent(address); } catch { /* use it as it is */ }
   confirming = null;
+  shown = new Set();
   if (!address) {
     const back = visiting;
     visiting = null;
@@ -382,8 +518,11 @@ async function route() {
   $("person-name").focus({ preventScroll: true });
   try {
     const subscription = known ?? await resolve(address);
-    const { text } = await get(subscription.url);
-    Object.assign(here, { subscription, feed: { ...parseFeed(text, subscription), checked: Date.now(), problem: null } });
+    await refreshFeed(subscription, "default");
+    const feed = feeds.get(subscription.url);
+    if (feed.problem && !here.feed) throw new Error(feed.problem);
+    // A copy, because older posts get added to it.
+    Object.assign(here, { subscription, feed: { ...feed } });
     if (visiting === here) say("", false, "person-status");
   } catch (error) {
     here.problem = error.message;
@@ -393,12 +532,11 @@ async function route() {
 }
 
 $("person-follow").addEventListener("click", () => change($("person-follow"), "person-status", async () => {
-  const { subscription, feed, address } = visiting;
+  const { subscription, address } = visiting;
   if (isFollowed(subscription.url)) {
     await unfollow(subscription.url);
     return `Unfollowed ${address}.`;
   }
-  feeds.set(subscription.url, feed);
   return followed(subscription, await follow(subscription));
 }));
 
@@ -417,7 +555,7 @@ async function change(node, where, action) {
   node.disabled = true;
   try {
     const message = await action();
-    render();
+    render({ fresh: true });
     say(message, false, where);
   } catch (error) {
     say(error.message, true, where);
@@ -445,6 +583,7 @@ $("refresh").addEventListener("click", async () => {
   await sync();
   await refresh({ all: true });
   if (visiting) await route();
+  render({ fresh: true });
   $("refresh").disabled = false;
 });
 
@@ -460,13 +599,36 @@ async function sync() {
 // After signing in or out, or changing a post: show your own feed as it is now.
 async function catchUp() {
   const handle = signedInAs();
-  own = handle ? { url: new URL("/social.xml", location.href).href, handle } : null;
+  own = handle ? { url: ownFeed(), handle } : null;
   await sync();
-  if (own) await refreshFeed(own, "no-cache");
-  if (visiting && addressOf(visiting.subscription ?? {}) === handle && own) visiting.feed = feeds.get(own.url);
-  render();
+  if (own) {
+    await fetching.get(own.url);   // one that's already under way may be too old
+    await refreshFeed(own, "no-cache");
+  }
+  if (visiting && addressOf(visiting.subscription ?? {}) === handle && own) {
+    Object.assign(visiting, { feed: { ...feeds.get(own.url) }, opened: undefined });
+  }
+  render({ fresh: true });
   refresh();   // not waited for, because one slow feed shouldn't hold everything up
 }
+
+$("arrived").addEventListener("click", () => {
+  scrollTo(0, 0);
+  render({ fresh: true });
+  $("timeline").querySelector("a")?.focus({ preventScroll: true });
+});
+
+$("older").addEventListener("click", async () => {
+  $("older").disabled = true;
+  $("older-status").textContent = "";
+  try {
+    await showOlder();
+  } catch (error) {
+    $("older-status").textContent = error.message;
+  } finally {
+    $("older").disabled = false;
+  }
+});
 
 addEventListener("hashchange", () => {
   // Old news by now, unless it's offering to publish again.

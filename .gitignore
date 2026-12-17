@@ -1,6 +1,7 @@
 data/
-social.xml
+social*.xml
 *.lock
+*.unpublished
 *.new
 !Gemfile.lock
 .bundle/
