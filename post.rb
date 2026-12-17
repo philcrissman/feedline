@@ -1,89 +1,45 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Posts to a social feed: an RSS file in an S3 bucket.
+# Posts to a social feed: an RSS file you can host anywhere.
 #
 #   post.rb init                      create an empty feed (refuses to overwrite one)
 #   post.rb "Hello, web."             add a post
 #   post.rb reply TAG "Agreed."       reply to the post with this ID
 #   post.rb list                      show your posts and their IDs
 #   post.rb delete TAG                remove a post
+#   post.rb publish                   publish again, if it failed the first time
 #
 # With no text, the post is read from standard input.
 #
 # Settings (environment variables):
-#   FEED_HANDLE  your domain, e.g. example.net        (required)
-#   FEED_BUCKET  the S3 bucket                        (or use FEED_FILE)
-#   FEED_KEY     the file's path in the bucket        (default: social.xml)
-#   FEED_FILE    write to a local file instead of S3, to try things out
-#   FEED_NAME    your name, used by init              (default: your handle)
+#   FEED_HANDLE   your domain, e.g. example.net       (required)
+#   FEED_FILE     where the feed is on this machine   (default: social.xml)
+#   FEED_NAME     your name, used by init             (default: your handle)
+#   FEED_PULL     command that fetches the latest feed, run before a change
+#   FEED_PUBLISH  command that puts the feed online, run after a change
 #
-# Uses the `aws` command line tool, with whatever credentials it already has.
+# Both commands run in the folder that holds FEED_FILE. The README has examples.
 
 require "cgi"
-require "json"
-require "open3"
 require "rexml/document"
-require "tempfile"
 require "time"
 
 class Failure < StandardError; end
 
-# The feed in S3. Every save says which version it was based on, so posting
-# from two machines at once fails loudly instead of losing a post.
-class S3Store
-  def initialize(bucket, key)
-    @bucket = bucket
-    @key = key
+# The feed on this machine, and the commands that keep it in step with the web.
+class LocalFeed
+  def initialize(path, pull: nil, publish: nil)
+    @path = File.expand_path(path)
+    @pull = pull
+    @publish = publish
   end
 
-  def read
-    Tempfile.create("feed") do |file|
-      out = aws("get-object", file.path)
-      @etag = JSON.parse(out).fetch("ETag")
-      File.read(file.path, encoding: "UTF-8")
-    end
+  def create(xml)
+    raise Failure, "#{@path} already exists. Nothing was changed." if File.exist?(@path)
+
+    write(xml)
   end
-
-  def create(xml) = put(xml, "--if-none-match", "*")
-  def update(xml) = put(xml, "--if-match", @etag)
-
-  private
-
-  def put(xml, *condition)
-    Tempfile.create("feed") do |file|
-      file.write(xml)
-      file.close
-      aws("put-object", "--body", file.path,
-          "--content-type", "application/rss+xml; charset=utf-8",
-          "--cache-control", "public, max-age=60", *condition)
-    end
-  end
-
-  def aws(command, *args)
-    out, err, status = Open3.capture3(
-      "aws", "s3api", command, "--bucket", @bucket, "--key", @key, "--output", "json", *args
-    )
-    return out if status.success?
-
-    raise Failure, explain(err)
-  rescue Errno::ENOENT
-    raise Failure, "Can't find the `aws` command. Install the AWS CLI first."
-  end
-
-  def explain(err)
-    case err
-    when /NoSuchKey/ then "There's no feed at s3://#{@bucket}/#{@key} yet. Run `init` first."
-    when /PreconditionFailed|ConditionalRequestConflict/
-      "The feed already exists, or changed while you were posting. Nothing was saved."
-    when /Unknown options.*--if-/m then "Your AWS CLI is too old to save safely. Please update it."
-    else "AWS said: #{err.strip}"
-    end
-  end
-end
-
-class FileStore
-  def initialize(path) = @path = path
 
   def read
     File.read(@path, encoding: "UTF-8")
@@ -91,13 +47,30 @@ class FileStore
     raise Failure, "There's no feed at #{@path} yet. Run `init` first."
   end
 
-  def create(xml)
-    raise Failure, "#{@path} already exists. Nothing was saved." if File.exist?(@path)
-
-    update(xml)
+  # Writes a new file and swaps it in, so a crash can't leave half a feed.
+  def write(xml)
+    File.write("#{@path}.new", xml)
+    File.rename("#{@path}.new", @path)
+  rescue SystemCallError => e
+    raise Failure, "Couldn't save the feed: #{e.message}"
   end
 
-  def update(xml) = File.write(@path, xml)
+  def pull
+    run(@pull) or raise Failure, "FEED_PULL failed, so nothing was changed."
+  end
+
+  def publish
+    return warn("FEED_PUBLISH isn't set, so this is only on your machine, at #{@path}.") unless @publish
+
+    run(@publish) or raise Failure, "Saved to #{@path}, but FEED_PUBLISH failed. " \
+                                    "Once that's fixed, run `publish`. Don't post it again."
+  end
+
+  private
+
+  def run(command)
+    command.nil? || system(command, chdir: File.dirname(@path), out: :err)
+  end
 end
 
 # The RSS document itself. Knows nothing about where it's stored.
@@ -199,24 +172,29 @@ class Feed
   def to_html(text) = CGI.escapeHTML(text).gsub(/\r?\n/, "<br>")
 end
 
-def setting(name, default = nil)
+def optional(name)
   value = ENV[name].to_s.strip
-  return value unless value.empty?
+  value unless value.empty?
+end
 
-  default or raise Failure, "Set #{name} first. The top of this file lists the settings."
+def setting(name, default = nil)
+  optional(name) || default or raise Failure, "Set #{name} first. The top of this file lists the settings."
 end
 
 def main(args)
   return puts(File.read(__FILE__)[/^# Posts.*?(?=\n\n)/m].gsub(/^# ?/, "")) if %w[-h --help].include?(args.first)
 
   handle = setting("FEED_HANDLE").downcase
-  store = if ENV["FEED_FILE"] then FileStore.new(ENV["FEED_FILE"])
-          else S3Store.new(setting("FEED_BUCKET"), setting("FEED_KEY", "social.xml"))
-          end
+  local = LocalFeed.new(setting("FEED_FILE", "social.xml"),
+                        pull: optional("FEED_PULL"), publish: optional("FEED_PUBLISH"))
 
   if args == ["init"]
-    store.create(Feed.blank(handle, setting("FEED_NAME", handle)).to_s)
+    local.create(Feed.blank(handle, setting("FEED_NAME", handle)).to_s)
     return puts("Created an empty feed for #{handle}.")
+  end
+  if args == ["publish"]
+    local.publish
+    return puts(optional("FEED_PUBLISH") ? "Published." : "Nothing published.")
   end
 
   command = %w[list delete reply].include?(args.first) ? args.shift : "post"
@@ -225,19 +203,20 @@ def main(args)
   raise Failure, "Put quotes around the post." if args.size > 1
 
   text = args.first || $stdin.read if %w[post reply].include?(command)
-  feed = Feed.new(store.read, handle)
+  local.pull unless command == "list"
+  feed = Feed.new(local.read, handle)
 
   case command
   when "list" then return feed.list.each { |guid, body| puts "#{guid}\n  #{body}" }
   when "delete"
     feed.delete(target)
-    store.update(feed.to_s)
-    puts "Deleted #{target}"
+    done = "Deleted #{target}"
   else
-    guid = feed.add(text, reply_to: target)
-    store.update(feed.to_s)
-    puts "Posted #{guid}"
+    done = "Posted #{feed.add(text, reply_to: target)}"
   end
+  local.write(feed.to_s)
+  local.publish
+  puts done
 end
 
 if $PROGRAM_NAME == __FILE__
