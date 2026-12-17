@@ -94,7 +94,7 @@ class ServerTest < Minitest::Test
     read "/social.xml"
     get "https://social.example.net/social.xml", {}, "HTTP_IF_NONE_MATCH" => last_response.headers["ETag"]
     assert_equal 304, status
-    %w[/session /timeline.html /timeline.js /posting.js /timeline.css].each do |path|
+    %w[/session /timeline.html /timeline.js /posting.js /following.js /timeline.css].each do |path|
       read path
       assert_equal 200, status, path
       assert_nil last_response.headers["Access-Control-Allow-Origin"]
@@ -110,17 +110,44 @@ class ServerTest < Minitest::Test
     assert_equal ["kept"], posts
   end
 
+  def test_following_is_kept_on_the_server
+    register
+    bob = { "url" => "https://bob.example/social.xml", "handle" => "bob.example" }
+    blog = { "url" => "https://blog.example/?a=1&b=<2>".gsub(/[<>]/, ""), "handle" => nil }
+    send_json("POST", "/following", { feeds: [bob] })
+    send_json("POST", "/following", { feeds: [bob, blog, { url: "javascript:alert(1)" }, 5] })
+    assert_equal [bob, blog], reply["following"]
+    send_json("DELETE", "/following", { url: bob["url"] })
+    read "/following"
+    assert_equal [blog], reply["following"]
+    assert_equal "600", (File.stat("#{@dir}/private/following.opml").mode & 0o777).to_s(8)
+  end
+
+  def test_bad_feed_addresses_are_refused
+    register
+    [nil, [], "x", [{ url: "http://bob.example/" }], [{ url: "https://" }], [{ url: "file:///etc/passwd" }],
+     [{ url: "https://a.example/ x" }], [{ url: "https://a.example/", handle: "a.example/\"><x" }],
+     [{ url: "https://a.example/#{'x' * 2_000}" }]].each do |feeds|
+      send_json("POST", "/following", { feeds: })
+      assert_equal 422, status, feeds.inspect[0, 60]
+    end
+    send_json("POST", "/following", { feeds: Array.new(1_001) { |i| { url: "https://a.example/#{i}" } } })
+    assert_equal 422, status
+    read "/following"
+    assert_empty reply["following"]
+  end
+
   # ---- Keeping other people out ----
 
   def test_everything_needs_signing_in
     id = "tag:example.net,2026-12-16:144100Z"
     [["POST", "/posts"], ["PATCH", "/posts/#{id}"], ["DELETE", "/posts/#{id}"], ["POST", "/publish"],
+     ["POST", "/following"], ["DELETE", "/following"],
      ["POST", "/passkeys/options"], ["POST", "/passkeys"]].each do |method, path|
       send_json(method, path, { text: "x" })
       assert_equal 401, status, "#{method} #{path}"
     end
-    read "/posts/#{id}"
-    assert_equal 401, status
+    ["/posts/#{id}", "/following"].each { |path| read(path); assert_equal 401, status, path }
   end
 
   def test_other_sites_cannot_use_your_session

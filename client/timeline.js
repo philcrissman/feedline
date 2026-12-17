@@ -3,6 +3,7 @@
 // Posts come from strangers, so nothing here ever uses innerHTML. Feed HTML is read
 // with DOMParser, which doesn't run it, then rebuilt from text and http(s) links only.
 
+import { follow, following, syncFollowing, unfollow } from "./following.js";
 import { edit, remove, reply, signedInAs, startPosting } from "./posting.js";
 
 const ATOM = "http://www.w3.org/2005/Atom";
@@ -23,16 +24,20 @@ const save = (key, value) => {
   try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 };
 
-let subscriptions = load("subscriptions", []);   // [{ url, handle }], handle is null for plain feeds
 const firstSeen = load("firstSeen", {});         // when future-dated posts first turned up
 const feeds = new Map();                         // url -> { title, ttl, posts, checked, problem }
 const parents = new Map();                       // post ID -> post, "loading" or "missing"
 const expanded = new Set();
 let confirming = null;                           // the post whose Delete button was just pressed
 let own = null;                                  // your own feed, while you're signed in
+let visiting = null;                             // { address, subscription, feed, problem }, on a person's page
 
 // Your server always has your newest posts, even if the public copy is somewhere else.
-const sources = () => (own && !subscriptions.some((s) => s.url === own.url) ? [...subscriptions, own] : subscriptions);
+const sources = () => (own && !following().some((s) => s.url === own.url) ? [...following(), own] : following());
+
+// A person's address in this client: their domain, or the URL of an ordinary feed.
+const addressOf = ({ handle, url }) => handle ?? url;
+const pageOf = (address) => `#${address.replace(/[%\s]/g, encodeURIComponent)}`;
 
 // ---- Reading feeds ----
 
@@ -105,7 +110,7 @@ function parseFeed(text, { url, handle }) {
     posts.push({
       // An ID can only be trusted to be unique when it matches the domain it came from.
       key: handle && domain ? guid : `${url} ${guid}`, updated: isNaN(updated) ? null : updated, guid, link, date, title: childText(item, "title"), author: title,
-      handle: handle ?? new URL(url).host,
+      handle: handle ?? new URL(url).host, address: handle ?? url,
       body: readHtml(childText(item, "description"), url),
       replyTo: item.getElementsByTagNameNS(THREADING, "in-reply-to")[0]?.getAttribute("ref") || null,
     });
@@ -197,9 +202,22 @@ function readHtml(html, base) {
   return parts.flatMap((part) => (part.href ? [part] : linkify(part.text)));
 }
 
+// Web addresses, and @-mentions of a domain. A mention only links to a page in this
+// client, so nothing is fetched from that domain until someone clicks it.
+const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const LINKS = new RegExp(`(https?:\\/\\/[^\\s<>"]+[^\\s<>"'.,;:!?)\\]])|(?<![\\w@./-])@((?:${LABEL}\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])(?![\\w@-])`, "gi");
+
 function linkify(text) {
-  return text.split(/(https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]])/).filter(Boolean)
-    .map((piece) => ({ text: piece, href: /^https?:\/\//.test(piece) ? safeUrl(piece) : null }));
+  const parts = [];
+  let end = 0;
+  for (const match of text.matchAll(LINKS)) {
+    const [found, url, domain] = match;
+    if (match.index > end) parts.push({ text: text.slice(end, match.index), href: null });
+    parts.push({ text: found, href: url ? safeUrl(url) : pageOf(domain.toLowerCase()) });
+    end = match.index + found.length;
+  }
+  if (end < text.length) parts.push({ text: text.slice(end), href: null });
+  return parts;
 }
 
 // ---- Drawing ----
@@ -210,7 +228,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const anchor = (text, href) => el("a", { href, rel: "noopener noreferrer nofollow", target: "_blank", textContent: text });
+const anchor = (text, href) => (href.startsWith("#") ? el("a", { href, textContent: text }) : el("a", { href, rel: "noopener noreferrer nofollow", target: "_blank", textContent: text }));
 
 function drawBody(parts, limit = Infinity) {
   const body = el("p", { className: "body" });
@@ -230,7 +248,7 @@ const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyl
 function drawByline(post) {
   const when = new Date(sortTime(post));
   return el("div", { className: "by" },
-    el("span", { className: "name", textContent: post.author }),
+    el("span", { className: "name" }, anchor(post.author, pageOf(post.address))),
     post.author === post.handle ? null : el("span", { className: "handle", textContent: post.handle }),
     el("time", { dateTime: when.toISOString(), textContent: clock.format(when) + (post.updated ? ", edited" : ""),
       title: post.updated ? `Edited ${clock.format(post.updated)}` : "" }));
@@ -242,7 +260,7 @@ function drawParent(guid, known) {
   if (parent?.body) return el("div", { className: "parent" }, drawByline(parent), drawBody(parent.body, 200));
   const box = el("div", { className: "parent" });
   if (parent === "loading") box.append(`Loading the post from ${domain}…`);
-  else if (parent === "missing") box.append(`In reply to a post from ${domain} that couldn't be found.`);
+  else if (parent === "missing") box.append("In reply to a post from ", anchor(domain, pageOf(domain)), " that couldn't be found.");
   else if (domain) box.append(button(`Show the post from ${domain} this replies to`, () => loadParent(guid), "link"));
   else box.append("In reply to another post.");
   return box;
@@ -297,73 +315,166 @@ function drawPost(post, known) {
 }
 
 function render() {
-  const posts = [...new Map(sources().flatMap(({ url }) => feeds.get(url)?.posts ?? []).map((p) => [p.key, p])).values()]
-    .map((post) => [sortTime(post), post]).sort((a, b) => b[0] - a[0]).map(([, post]) => post);
-  const known = new Map(posts.filter((p) => tagDomain(p.guid)).map((p) => [p.guid, p]));
+  const all = [...new Map(sources().flatMap(({ url }) => feeds.get(url)?.posts ?? []).map((p) => [p.key, p])).values()];
+  const shown = visiting ? visiting.feed?.posts ?? [] : all;
+  const posts = shown.map((post) => [sortTime(post), post]).sort((a, b) => b[0] - a[0]).map(([, post]) => post);
+  const known = new Map([...all, ...posts].filter((p) => p.key === p.guid).map((p) => [p.guid, p]));
 
+  const nothing = visiting ? (visiting.feed ? "No posts yet." : "")
+    : sources().length ? "No posts yet." : "Follow someone and their posts will show up here.";
   $("timeline").replaceChildren(...(posts.length
     ? posts.map((post) => drawPost(post, known))
-    : [el("p", { className: "empty", textContent: sources().length ? "No posts yet." : "Follow someone and their posts will show up here." })]));
+    : nothing ? [el("p", { className: "empty", textContent: nothing })] : []));
 
-  $("count").textContent = subscriptions.length;
-  $("subscriptions").replaceChildren(...subscriptions.map((s) => {
+  $("following").hidden = !!visiting;
+  $("person").hidden = !visiting;
+  document.body.classList.toggle("visiting", !!visiting);
+  if (visiting) drawPerson();
+  $("count").textContent = following().length;
+  $("subscriptions").replaceChildren(...following().map((s) => {
     const feed = feeds.get(s.url);
     return el("li", {},
-      el("div", {}, s.handle ?? s.url, feed?.problem ? el("span", { className: "problem", textContent: feed.problem }) : null),
-      button("Unfollow", () => unfollow(s.url)));
+      el("div", {}, anchor(addressOf(s), pageOf(addressOf(s))), feed?.problem ? el("span", { className: "problem", textContent: feed.problem }) : null),
+      button("Unfollow", (node) => change(node, "status", async () => {
+        await unfollow(s.url);
+        return `Unfollowed ${addressOf(s)}.`;
+      })));
   }));
 }
 
+// ---- A person's page ----
+
+const isFollowed = (url) => following().some((s) => s.url === url);
+
+function drawPerson() {
+  const { address, subscription, feed, problem } = visiting;
+  $("person-name").textContent = feed?.title ?? address;
+  $("person-address").textContent = feed && feed.title !== address ? address : "";
+  document.title = `${feed?.title ?? address} · Timeline`;
+  const button = $("person-follow");
+  const you = subscription?.handle && subscription.handle === signedInAs();
+  button.hidden = !feed || you;
+  if (feed) button.textContent = isFollowed(subscription.url) ? "Unfollow" : "Follow";
+  if (you) say("This is you.", false, "person-status");
+  else if (problem) say(problem, true, "person-status");
+}
+
+// Shows whoever the address bar names, or the timeline if it names nobody.
+async function route() {
+  let address = location.hash.slice(1);
+  try { address = decodeURIComponent(address); } catch { /* use it as it is */ }
+  confirming = null;
+  if (!address) {
+    const back = visiting;
+    visiting = null;
+    document.title = "Timeline";
+    render();
+    if (back) scrollTo(0, 0);
+    return;
+  }
+
+  const here = visiting = { address };
+  const known = [own, ...sources()].find((s) => s && addressOf(s) === address);
+  if (known) Object.assign(here, { subscription: known, feed: feeds.get(known.url) });
+  say(here.feed ? "" : "Looking for the feed…", false, "person-status");
+  render();
+  scrollTo(0, 0);
+  $("person-name").focus({ preventScroll: true });
+  try {
+    const subscription = known ?? await resolve(address);
+    const { text } = await get(subscription.url);
+    Object.assign(here, { subscription, feed: { ...parseFeed(text, subscription), checked: Date.now(), problem: null } });
+    if (visiting === here) say("", false, "person-status");
+  } catch (error) {
+    here.problem = error.message;
+  }
+  // They may have clicked on someone else while this one was loading.
+  if (visiting === here) render();
+}
+
+$("person-follow").addEventListener("click", () => change($("person-follow"), "person-status", async () => {
+  const { subscription, feed, address } = visiting;
+  if (isFollowed(subscription.url)) {
+    await unfollow(subscription.url);
+    return `Unfollowed ${address}.`;
+  }
+  feeds.set(subscription.url, feed);
+  return followed(subscription, await follow(subscription));
+}));
+
 // ---- Following ----
 
-function say(message, bad = false) {
-  $("status").textContent = message;
-  $("status").classList.toggle("bad", bad);
+function say(message, bad = false, where = "status") {
+  $(where).textContent = message;
+  $(where).classList.toggle("bad", bad);
 }
 
-function unfollow(url) {
-  subscriptions = subscriptions.filter((s) => s.url !== url);
-  feeds.delete(url);
-  save("subscriptions", subscriptions);
-  render();
-}
+const followed = (subscription, saved) =>
+  `Following ${addressOf(subscription)}.${saved ? "" : " This browser won't remember it after you close the page."}`;
 
-$("follow").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = $("address");
-  say("Looking for the feed…");
+// Runs a change with its button disabled, then says how it went.
+async function change(node, where, action) {
+  node.disabled = true;
   try {
-    const subscription = await resolve(input.value);
-    if (subscriptions.some((s) => s.url === subscription.url)) return say("You already follow that feed.");
+    const message = await action();
+    render();
+    say(message, false, where);
+  } catch (error) {
+    say(error.message, true, where);
+  } finally {
+    node.disabled = false;
+  }
+}
+
+$("follow").addEventListener("submit", (event) => {
+  event.preventDefault();
+  say("Looking for the feed…");
+  change($("follow").querySelector("button"), "status", async () => {
+    const subscription = await resolve($("address").value);
+    if (isFollowed(subscription.url)) return "You already follow that feed.";
     const { text } = await get(subscription.url);
     feeds.set(subscription.url, { ...parseFeed(text, subscription), checked: Date.now(), problem: null });
-    subscriptions.push(subscription);
-    const saved = save("subscriptions", subscriptions);
-    input.value = "";
-    say(`Following ${subscription.handle ?? subscription.url}.${saved ? "" : " This browser won't remember it after you close the page."}`);
-    render();
-  } catch (error) {
-    say(error.message, true);
-  }
+    const saved = await follow(subscription);
+    $("address").value = "";
+    return followed(subscription, saved);
+  });
 });
 
 $("refresh").addEventListener("click", async () => {
   $("refresh").disabled = true;
+  await sync();
   await refresh({ all: true });
+  if (visiting) await route();
   $("refresh").disabled = false;
 });
+
+// Who you follow may have changed on another device.
+async function sync() {
+  try {
+    await syncFollowing(!!signedInAs());
+  } catch (error) {
+    say(`Couldn't get the list of who you follow. ${error.message}`, true);
+  }
+}
 
 // After signing in or out, or changing a post: show your own feed as it is now.
 async function catchUp() {
   const handle = signedInAs();
   own = handle ? { url: new URL("/social.xml", location.href).href, handle } : null;
+  await sync();
   if (own) await refreshFeed(own, "no-cache");
+  if (visiting && addressOf(visiting.subscription ?? {}) === handle && own) visiting.feed = feeds.get(own.url);
   render();
+  refresh();   // not waited for, because one slow feed shouldn't hold everything up
 }
 
-$("following").open = !subscriptions.length;
-render();
-startPosting(catchUp).then((found) => found && catchUp());
+addEventListener("hashchange", () => {
+  // Old news by now, unless it's offering to publish again.
+  if (!$("posting-status").querySelector("button")) $("posting-status").textContent = "";
+  route();
+});
+$("following").open = !following().length;
+startPosting(catchUp).then((found) => found && catchUp()).then(route);
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
