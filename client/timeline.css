@@ -68,3 +68,9 @@ h2 { font-size: 1.125rem; margin: .4rem 0 0; }
 .danger { color: var(--bad); font-weight: 650; }
 /* On someone's page, leave room for them: no new post box unless you're replying. */
 .visiting #account, .visiting #composer:not(.aimed) { display: none; }
+#arrived {
+  position: fixed; top: .5rem; left: 50%; transform: translateX(-50%); z-index: 1;
+  background: var(--accent); border-color: var(--accent); color: var(--page);
+}
+#older { display: block; width: 100%; margin-top: .5rem; }
+.empty { margin: 0; }

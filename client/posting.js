@@ -8,6 +8,7 @@ let target = null;              // { kind: "reply" | "edit", id }, or null for a
 let changed = () => {};         // called when the timeline should catch up
 
 export const signedInAs = () => (session.signed_in ? session.handle : null);
+export const ownFeed = () => (session.signed_in ? new URL(session.feed, location.href).href : null);
 
 class Refused extends Error {
   constructor(status, data) {

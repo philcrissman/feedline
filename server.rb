@@ -3,7 +3,8 @@
 # A small server that lets the timeline page post to your feed.
 #
 #   GET    /                   a homepage that links to the feed
-#   GET    /social.xml         the feed
+#   GET    /social.xml         the feed, with your newest posts
+#   GET    /social-2026-12.xml a month's posts
 #   GET    /timeline.html      the client
 #   GET    /session            who's signed in
 #   POST   /posts              add a post         { text, reply_to }
@@ -38,6 +39,8 @@ class FeedServer < Sinatra::Base
   set :show_exceptions, false
   set :raise_errors, false
   set :static, false
+  # Feeds and pages shrink to about a fifth of their size. Private answers are left alone.
+  use Rack::Deflater, include: %w[application/rss+xml text/html text/css text/javascript]
   # Off because this server does its own, stricter version of these checks (see `before`).
   set :protection, except: %i[http_origin json_csrf remote_token]
 
@@ -132,7 +135,17 @@ class FeedServer < Sinatra::Base
     def start_session
       vault.end_session(cookie("session")) if cookie("session")
       set_cookie "session", vault.start_session, Vault::SESSION_LIFE
-      json signed_in: true, handle: settings.handle
+      json signed_in: true, handle: settings.handle, feed: "/#{feed.name}"
+    end
+
+    # Readable by anyone's client.
+    def show_feed(month = nil)
+      headers "Access-Control-Allow-Origin" => "*"
+      content_type "application/rss+xml", charset: "utf-8"
+      cache_control :public, max_age: 60
+      xml = feed.read(month)
+      etag Digest::SHA256.hexdigest(xml), :weak
+      xml
     end
 
     def show_following = json(following: following.list.map(&:to_h))
@@ -175,24 +188,25 @@ class FeedServer < Sinatra::Base
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>#{name}</title>
-      <link rel="alternate" type="application/rss+xml" title="Posts" href="/social.xml">
+      <link rel="alternate" type="application/rss+xml" title="Posts" href="/#{feed.name}">
       </head>
       <body>
       <h1>#{name}</h1>
-      <p>Follow <b>#{CGI.escapeHTML(settings.handle)}</b>, or <a href="/social.xml">subscribe to the feed</a>.</p>
+      <p>Follow <b>#{CGI.escapeHTML(settings.handle)}</b>, or <a href="/#{feed.name}">subscribe to the feed</a>.</p>
       <p><a href="/timeline.html">Timeline</a></p>
       </body>
       </html>
     HTML
   end
 
-  get "/social.xml" do
-    headers "Access-Control-Allow-Origin" => "*"
-    content_type "application/rss+xml", charset: "utf-8"
-    cache_control :public, max_age: 60
-    xml = feed.read
-    etag Digest::SHA256.hexdigest(xml)
-    xml
+  # Whatever FEED_FILE is called, and the monthly files beside it.
+  get %r{/([\w.-]+)} do |name|
+    pass unless name.start_with?(File.basename(feed.name, ".*"))
+    next show_feed if name == feed.name
+
+    month = name[/\d{4}-\d{2}/]
+    pass unless month&.match?(LocalFeed::MONTH) && name == feed.name(month)
+    show_feed month
   end
 
   get("/timeline.html") { page "timeline.html", "text/html" }
@@ -202,7 +216,8 @@ class FeedServer < Sinatra::Base
   # ---- Signing in ----
 
   get "/session" do
-    json feed_server: true, signed_in: !session_now.nil?, needs_setup: vault.empty?, handle: settings.handle
+    json feed_server: true, signed_in: !session_now.nil?, needs_setup: vault.empty?, handle: settings.handle,
+         feed: "/#{feed.name}"
   end
 
   post "/session/options" do
@@ -268,7 +283,7 @@ class FeedServer < Sinatra::Base
 
   get "/posts/:id" do
     signed_in!
-    json id: params[:id], text: Feed.new(feed.read, settings.handle).text(params[:id])
+    json id: params[:id], text: Posts.new(feed, settings.handle).text(params[:id])
   end
 
   patch "/posts/:id" do
