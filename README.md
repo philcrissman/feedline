@@ -1,20 +1,74 @@
 # A social network from DNS and RSS
 
-Your posts are an RSS file on your own domain. The timeline is a static page that
-fetches the feeds you follow and merges them by time. There is no server.
+Your posts are an RSS file on your own domain, and your domain is your handle. The
+timeline is a page that fetches the feeds you follow and merges them by time. Nothing
+sits in the middle.
 
-- `post.rb` adds posts to the feed. It needs Ruby.
-- `timeline.html`, `timeline.js` and `timeline.css` are the client. It only reads:
-  posting is done with `post.rb`.
+There are two ways to run it, and people on either can follow each other:
 
-Any host works if it can serve files over HTTPS and send one header.
+| | Post from | You need |
+| --- | --- | --- |
+| **With the server** | The timeline page, on any device | Somewhere to run a small Ruby app |
+| **Without it** | A terminal | Any host for static files |
 
-## Set up with GitHub Pages
+Reading never needs the server. If yours goes down, everyone else is unaffected, and
+anyone can still read you if your feed is published elsewhere.
 
-GitHub Pages is free for public repos. Your handle can be your own domain or
+## With the server
+
+The server has to be reached over HTTPS, because passkeys require it. Most app hosts do
+that for you. On your own machine, `http://localhost:9292` works too.
+
+1. Set these on the host:
+
+   ```sh
+   FEED_HANDLE=example.net                  # who you are
+   FEED_ORIGIN=https://social.example.net   # where the server is reached
+   FEED_NAME="Your Name"
+   FEED_FILE=/data/social.xml               # both on a disk that survives restarts
+   FEED_AUTH=/data/private/auth.json        # keep this one private
+   ```
+
+2. Start it. It prints a setup code the first time.
+
+   ```sh
+   bundle install
+   bundle exec puma
+   ```
+
+3. Open `https://social.example.net/timeline.html`, enter the code and create a passkey.
+
+4. If your handle is a different address from the server, as it is here, add this to the
+   `<head>` of `https://example.net/`, above any other feed link. That page also has to
+   send the header `Access-Control-Allow-Origin: *`.
+
+   ```html
+   <link rel="alternate" type="application/rss+xml" title="Posts" href="https://social.example.net/social.xml">
+   ```
+
+Lost a device? Run `ruby server.rb reset` with the same settings. It removes every
+passkey, signs everyone out and prints a new setup code.
+
+Passkeys belong to the address in `FEED_ORIGIN`. If that changes, you'll need to reset.
+
+### How it's protected
+
+- Signing in takes a passkey with your face, fingerprint or PIN. There's no password.
+- Editing, deleting and adding a passkey ask for it again if it's been over ten minutes.
+- The session is a cookie that scripts can't read, and only this server's own pages can
+  use it. Other people's clients can read your feed, but can't post to it.
+- Posts come from strangers, so the page never treats them as HTML.
+
+## Without the server
+
+`post.rb` edits a local file, then runs a command of yours to put it online.
+
+### GitHub Pages
+
+This is free for public repos. Your handle can be your own domain or
 `your-name.github.io`.
 
-1. Clone the repo that holds your site, and copy the three `timeline` files into it.
+1. Clone the repo that holds your site, and copy the files from `client/` into it.
 
 2. Tell the script about your feed, for example in `~/.zshrc`:
 
@@ -26,73 +80,70 @@ GitHub Pages is free for public repos. Your handle can be your own domain or
    export FEED_PUBLISH='git add social.xml && { git diff --cached --quiet || git commit -qm "Update feed"; } && git push -q'
    ```
 
-3. Add this to the `<head>` of your homepage. If the page already links to your
-   blog's feed, put this one above it, because clients use the first.
+3. Add this to the `<head>` of your homepage, above any other feed link:
 
    ```html
    <link rel="alternate" type="application/rss+xml" title="Posts" href="/social.xml">
    ```
 
-4. Commit and push the homepage and the `timeline` files, then post something:
+4. Commit and push the homepage and the client, then post something:
 
    ```sh
    ./post.rb init
    ./post.rb "It's a blog, but short."
    ```
 
-5. Check that other people's clients can read your feed:
+5. Check that other people's clients can read your feed. This should print
+   `access-control-allow-origin: *`, and your homepage needs it too.
 
    ```sh
    curl -sI https://example.net/social.xml | grep -i access-control
    ```
 
-   It should print `access-control-allow-origin: *`. Your homepage needs it too.
+### Other hosts
 
-6. Open `https://example.net/timeline.html`.
-
-## Other hosts
-
-Change the two commands, and make sure the host sends
-`Access-Control-Allow-Origin: *` for the homepage and the feed.
-
-**A server you can SSH to**
+Change the two commands, and make sure the host sends that header for the homepage and
+the feed.
 
 ```sh
+# A server you can SSH to
 export FEED_PULL='rsync me@example.net:/var/www/social.xml .'
 export FEED_PUBLISH='rsync social.xml me@example.net:/var/www/'
-```
 
-**S3**
-
-```sh
+# S3. With CloudFront, the managed response headers policy SimpleCORS adds the header.
 export FEED_PULL='aws s3 cp --quiet s3://my-bucket/social.xml .'
 export FEED_PUBLISH='aws s3 cp --quiet --cache-control max-age=60 social.xml s3://my-bucket/'
 ```
 
-Put the feed online once before turning on `FEED_PULL`, because there's nothing to
-fetch until then. For the header, if CloudFront is in front of the bucket, choose the
-managed response headers policy **SimpleCORS** on its default behavior.
-
-`FEED_PULL` is only needed if you post from more than one machine. With git, a post from
-an out-of-date copy is refused. With `rsync` or S3, two posts at the same moment can still
+Put the feed online once before turning on `FEED_PULL`, because there's nothing to fetch
+until then. It's only needed if you post from more than one machine. With git, a post from
+an out-of-date copy is refused. With the others, two posts at the same moment can still
 overwrite each other.
 
-## Use
+The server understands both commands as well, so it can publish your feed to another host.
+
+### Commands
 
 ```sh
 ./post.rb "Hello, web."
 ./post.rb reply tag:example.org,2026-12-16:143400Z "Agreed."
-./post.rb list
+./post.rb edit tag:example.net,2026-12-16:144100Z "Hello again, web."
 ./post.rb delete tag:example.net,2026-12-16:144100Z
+./post.rb list
 ./post.rb publish    # try again if publishing failed
 ```
 
-"Copy ID to reply" in the timeline gives you the ID.
-
 ## Good to know
 
-- Hosts cache files, so a new post can take a few minutes to appear.
+- Feeds are cached, so a new post can take a few minutes to reach other people.
+- Deleting removes a post from your feed, but not from anyone's copy of it.
 - Who you follow is saved in your browser, so each device has its own list.
 - A feed that doesn't send the header above can't be read by this page. Most ordinary
   blogs don't send it. Atom feeds aren't supported either.
-- Post text is treated as plain text. Web addresses become links in the timeline.
+
+## Tests
+
+```sh
+bundle exec ruby test/feed_test.rb
+bundle exec ruby test/server_test.rb
+```

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https: http://localhost:*; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Timeline</title>
+<link rel="stylesheet" href="timeline.css">
+<script type="module" src="timeline.js"></script>
+</head>
+<body>
+<header>
+  <h1>Timeline</h1>
+  <div class="row">
+    <button type="button" id="sign-in" hidden>Sign in</button>
+    <button type="button" id="refresh">Refresh</button>
+  </div>
+</header>
+
+<form id="setup" hidden>
+  <label for="code">Setup code, from the server's log</label>
+  <div class="row">
+    <input id="code" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" required>
+    <button type="submit">Create passkey</button>
+  </div>
+</form>
+
+<form id="composer" hidden>
+  <p id="context" hidden></p>
+  <label for="text">New post</label>
+  <textarea id="text" rows="3" maxlength="10000" required></textarea>
+  <div class="row end">
+    <button type="button" id="cancel" hidden>Cancel</button>
+    <button type="submit" id="send">Post</button>
+  </div>
+</form>
+<p id="posting-status" role="status"></p>
+
+<details id="following">
+  <summary>Following <span id="count">0</span></summary>
+  <form id="follow">
+    <label for="address">Follow a domain or a feed URL</label>
+    <div class="row">
+      <input id="address" type="text" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="example.net" required>
+      <button type="submit">Follow</button>
+    </div>
+    <p id="status" role="status"></p>
+  </form>
+  <ul id="subscriptions"></ul>
+</details>
+
+<details id="account" hidden>
+  <summary>Your account</summary>
+  <p id="who"></p>
+  <div class="row">
+    <button type="button" id="add-passkey">Add a passkey</button>
+    <button type="button" id="sign-out">Sign out</button>
+  </div>
+</details>
+
+<main id="timeline" aria-label="Posts"></main>
+<noscript>This page needs JavaScript to fetch your feeds.</noscript>
+</body>
+</html>
