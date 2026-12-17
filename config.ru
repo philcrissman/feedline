@@ -2,4 +2,8 @@
 
 require_relative "server"
 
-run FeedServer.configure_from_env
+begin
+  run FeedServer.configure_from_env
+rescue Failure => e
+  abort e.message
+end

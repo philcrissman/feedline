@@ -1,0 +1,9 @@
+*
+!Gemfile
+!Gemfile.lock
+!config.ru
+!server.rb
+!config
+!lib
+!client
+!bin

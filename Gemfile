@@ -5,7 +5,7 @@ source "https://rubygems.org"
 gem "cose", ">= 1.3" # older ones fail on OpenSSL 3
 gem "puma", "~> 6.0"
 gem "rexml", "~> 3.3"
-gem "sinatra", ">= 3.0", "< 5"
+gem "sinatra", "~> 3.0"
 gem "webauthn", "~> 3.0"
 
 group :test do

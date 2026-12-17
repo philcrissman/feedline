@@ -170,6 +170,13 @@ class ServerTest < Minitest::Test
     assert_empty reply["following"]
   end
 
+  def test_changing_the_handle_is_noticed
+    FeedServer.feed.change("example.net") { |feed| feed.add("mine") }
+    ENV["FEED_HANDLE"] = "other.example"
+    _, log = capture_io { FeedServer.configure_from_env }
+    assert_match(/posts belong to example.net, but FEED_HANDLE is other.example/, log)
+  end
+
   # ---- Keeping other people out ----
 
   def test_everything_needs_signing_in

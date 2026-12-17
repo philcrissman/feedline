@@ -14,42 +14,102 @@ There are two ways to run it, and people on either can follow each other:
 Reading never needs the server. If yours goes down, everyone else is unaffected, and
 anyone can still read you if your feed is published elsewhere.
 
-## With the server
+## With the server, on Fly
 
-The server has to be reached over HTTPS, because passkeys require it. Most app hosts do
-that for you. On your own machine, `http://localhost:9292` works too.
+You need a [Fly](https://fly.io) account and its `fly` command. Pick a name, and it
+becomes your handle: `my-feed.fly.dev`.
 
-1. Set these on the host:
+```sh
+git clone https://github.com/philcrissman/feedline
+cd feedline
+fly launch --copy-config --ha=false --yes --name my-feed
+fly logs
+```
 
-   ```sh
-   FEED_HANDLE=example.net                  # who you are
-   FEED_ORIGIN=https://social.example.net   # where the server is reached
-   FEED_NAME="Your Name"
-   FEED_FILE=/data/social.xml               # both on a disk that survives restarts
-   FEED_AUTH=/data/private/auth.json        # keep this one private
+The log shows a setup code. Open `https://my-feed.fly.dev/timeline.html`, enter the code
+and create a passkey. That's it: write your first post.
+
+Keep `--ha=false`. Without it, Fly starts a second machine with a disk of its own, and
+your posts would be split between the two.
+
+### Using your own domain
+
+Do this before you post anything you want to keep. Your handle is part of every post, so
+changing it later means beginning a new feed.
+
+1. Run `fly certs add social.example.net`, and add the DNS records it asks for.
+
+2. Fill in the three settings in `fly.toml`:
+
+   ```toml
+   FEED_NAME = "Your Name"
+   FEED_HANDLE = "example.net"
+   FEED_ORIGIN = "https://social.example.net"
    ```
 
-2. Start it. It prints a setup code the first time.
+3. Set aside anything from trying it out, then deploy and get a new setup code:
 
    ```sh
-   bundle install
-   bundle exec puma
+   fly ssh console -C "feedline start-over"
+   fly deploy
+   fly logs
    ```
 
-3. Open `https://social.example.net/timeline.html`, enter the code and create a passkey.
-
-4. If your handle is a different address from the server, as it is here, add this to the
-   `<head>` of `https://example.net/`, above any other feed link. That page also has to
-   send the header `Access-Control-Allow-Origin: *`.
+4. Skip this if your handle and the server have the same address. Otherwise, people need
+   to find your feed from `https://example.net/`. Add this to its `<head>`, above any other
+   feed link, and have that page send the header `Access-Control-Allow-Origin: *`. With
+   CloudFront, the managed response headers policy SimpleCORS does that.
 
    ```html
    <link rel="alternate" type="application/rss+xml" title="Posts" href="https://social.example.net/social.xml">
    ```
 
-Lost a device? Run `ruby server.rb reset` with the same settings. It removes every
-passkey, signs everyone out and prints a new setup code.
+### Looking after it
 
-Passkeys belong to the address in `FEED_ORIGIN`. If that changes, you'll need to reset.
+```sh
+fly deploy                                  # after updating the code
+fly ssh console -C "feedline reset"         # lost a device, or the setup code
+fly ssh console -C "feedline start-over"    # begin a new feed. The old one is kept.
+```
+
+`reset` removes every passkey, signs everyone out and prints a new setup code. Your posts
+aren't touched.
+
+Fly takes daily snapshots of the disk, but keep a copy of your own too. Your posts are
+public, so fetching `social.xml` and the monthly files is enough to have one.
+
+## With the server, anywhere else
+
+The server has to be reached over HTTPS, because passkeys require it. Either your host
+does that, or you put something like Caddy in front.
+
+**With Docker**
+
+```sh
+docker build -t feedline .
+docker run -d --restart unless-stopped -p 127.0.0.1:8080:8080 -v feedline:/data \
+  -e FEED_HANDLE=example.net -e FEED_ORIGIN=https://social.example.net feedline
+docker logs --follow $(docker ps -q --filter ancestor=feedline)
+```
+
+`docker exec` runs the same `feedline` commands as above.
+
+**On your own computer**, to try it or work on it:
+
+```sh
+bundle install
+FEED_HANDLE=example.net FEED_ORIGIN=http://localhost:9292 bundle exec puma
+```
+
+Then open `http://localhost:9292/timeline.html`.
+
+| Setting | What it is | Default in the container |
+| --- | --- | --- |
+| `FEED_HANDLE` | Who you are | The address in `FEED_ORIGIN` |
+| `FEED_ORIGIN` | Where the server is reached | On Fly, the app's address |
+| `FEED_NAME` | Your name | Your handle |
+| `FEED_FILE` | Your posts | `/data/social.xml` |
+| `FEED_AUTH` | Passkeys. Keep this private. | `/data/private/auth.json` |
 
 ### How it's protected
 
