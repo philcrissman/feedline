@@ -125,15 +125,21 @@ function parseFeed(text, { url, handle }) {
   }
   // Links to files with older posts. The main file is kept short. (RFC 5005)
   const linked = (rel) => [...channel.children].find((c) => c.namespaceURI === ATOM && c.localName === "link" && c.getAttribute("rel") === rel);
-  return { title, ttl, posts, older: safeUrl(linked("prev-archive")?.getAttribute("href"), url), archived: !!linked("archives") };
+  return { title, ttl, posts, older: safeUrl(linked("prev-archive")?.getAttribute("href"), url), archives: safeUrl(linked("archives")?.getAttribute("href"), url) };
 }
 
-// The file with every post from a month: social.xml becomes social-2026-12.xml.
-function monthUrl(feedUrl, guid) {
-  const month = /^tag:[^,]+,(\d{4}-\d{2})-/.exec(guid)?.[1];
-  const url = new URL(feedUrl);
-  url.pathname = url.pathname.replace(/(\.[^./]*)?$/, (extension) => `-${month}${extension}`);
-  return url.href;
+// Finds which archive an older post is in. The list says when each one starts, and a
+// post's ID says when it was posted. Each archive runs until the next one starts.
+async function archiveFor(guid, listUrl) {
+  const [, date, h, m, s] = /^tag:[^,]+,(\d{4}-\d{2}-\d{2}):(\d{2})(\d{2})(\d{2})Z$/.exec(guid) ?? [];
+  const posted = Date.parse(`${date}T${h}:${m}:${s}Z`);
+  if (!posted) return null;
+  const list = new DOMParser().parseFromString((await get(listUrl)).text, "text/xml");
+  const archives = [...list.querySelectorAll("outline[xmlUrl][created]")]
+    .map((o) => ({ start: Date.parse(o.getAttribute("created")), url: safeUrl(o.getAttribute("xmlUrl"), listUrl) }))
+    .filter((a) => a.start && a.url)
+    .sort((a, b) => a.start - b.start);
+  return (archives.findLast((a) => a.start <= posted) ?? archives[0])?.url ?? null;
 }
 
 // A post's text, worked out the first time it's needed. Most posts are never drawn.
@@ -210,8 +216,8 @@ async function loadParent(guid) {
       return { feed, post: feed.posts.find((p) => p.guid === guid) };
     };
     const { feed, post } = await look(subscription.url);
-    // An older post has moved to its month's file, and its ID says which month.
-    const found = post ?? (feed.archived ? (await look(monthUrl(subscription.url, guid))).post : null);
+    const archive = !post && feed.archives ? await archiveFor(guid, feed.archives) : null;
+    const found = post ?? (archive ? (await look(archive)).post : null);
     parents.set(guid, found ?? "missing");
   } catch {
     parents.set(guid, "missing");

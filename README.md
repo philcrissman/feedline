@@ -76,7 +76,7 @@ fly ssh console -C "feedline start-over"    # begin a new feed. The old one is k
 aren't touched.
 
 Fly takes daily snapshots of the disk, but keep a copy of your own too. Your posts are
-public, so fetching `social.xml` and the monthly files is enough to have one.
+public, so fetching `social.xml` and its archives is enough to have one.
 
 ## With the server, anywhere else
 
@@ -189,7 +189,7 @@ The server understands both commands as well, so it can publish your feed to ano
 ./post.rb edit tag:example.net,2026-12-16:144100Z "Hello again, web."
 ./post.rb delete tag:example.net,2026-12-16:144100Z
 ./post.rb list            # your newest posts
-./post.rb list 2026-11    # a month's posts
+./post.rb list 2026-11    # posts from a year, month or day
 ./post.rb publish    # try again if publishing failed
 ```
 
@@ -208,10 +208,12 @@ own list.
 
 ## Older posts
 
-`social.xml` keeps your newest 100 posts, so it stays small. Every post is also in a file
-for its month, such as `social-2026-12.xml`, which is why the commands above use
-`social*.xml`. Clients open those files for "Show older posts", and to find the post an old
-reply was about.
+`social.xml` keeps your newest 100 posts, so it stays small. Every post is also in an
+archive, such as `social-2026-12-03.xml`, named for the day it starts. When one has 500
+posts or reaches 500 KB, the next post starts another. `social-archives.xml` lists them.
+
+Clients use these for "Show older posts", and to find the post an old reply was about.
+They're why the commands above use `social*.xml`.
 
 If your host doesn't compress files by itself, look for a setting. It makes feeds about
 six times smaller. The server here does it for you.

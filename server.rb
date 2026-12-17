@@ -4,7 +4,7 @@
 #
 #   GET    /                   a homepage that links to the feed
 #   GET    /social.xml         the feed, with your newest posts
-#   GET    /social-2026-12.xml a month's posts
+#   GET    /social-….xml       older posts, and the list of which file has what
 #   GET    /timeline.html      the client
 #   GET    /session            who's signed in
 #   POST   /posts              add a post         { text, reply_to }
@@ -150,11 +150,11 @@ class FeedServer < Sinatra::Base
     end
 
     # Readable by anyone's client.
-    def show_feed(month = nil)
+    def show_feed(part = nil)
       headers "Access-Control-Allow-Origin" => "*"
       content_type "application/rss+xml", charset: "utf-8"
       cache_control :public, max_age: 60
-      xml = feed.read(month)
+      xml = feed.read(part)
       etag Digest::SHA256.hexdigest(xml), :weak
       xml
     end
@@ -210,14 +210,14 @@ class FeedServer < Sinatra::Base
     HTML
   end
 
-  # Whatever FEED_FILE is called, and the monthly files beside it.
+  # Whatever FEED_FILE is called, and the archives beside it.
   get %r{/([\w.-]+)} do |name|
     pass unless name.start_with?(File.basename(feed.name, ".*"))
     next show_feed if name == feed.name
 
-    month = name[/\d{4}-\d{2}/]
-    pass unless month&.match?(LocalFeed::MONTH) && name == feed.name(month)
-    show_feed month
+    part = name.delete_prefix("#{File.basename(feed.name, ".*")}-").delete_suffix(File.extname(feed.name))
+    pass unless part.match?(LocalFeed::PART) && name == feed.name(part) && feed.exist?(part)
+    show_feed part
   end
 
   get("/timeline.html") { page "timeline.html", "text/html" }
