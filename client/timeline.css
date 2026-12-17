@@ -74,3 +74,14 @@ h2 { font-size: 1.125rem; margin: .4rem 0 0; }
 }
 #older { display: block; width: 100%; margin-top: .5rem; }
 .empty { margin: 0; }
+
+/* The homepage, which server.rb writes. */
+.home { padding-top: 3rem; }
+.home h1 { font-size: 2rem; overflow-wrap: anywhere; }
+.home .handle { margin: 0; overflow-wrap: anywhere; }
+.home p { margin: 1.25rem 0; }
+.home .owner { border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1.25rem; }
+.button {
+  display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem;
+  border-radius: 6px; background: var(--accent); color: var(--page); text-decoration: none;
+}

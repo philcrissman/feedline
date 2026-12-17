@@ -191,7 +191,9 @@ class FeedServer < Sinatra::Base
   get "/" do
     headers "Access-Control-Allow-Origin" => "*"
     content_type :html, charset: "utf-8"
+    headers "Content-Security-Policy" => PAGE_POLICY, "X-Frame-Options" => "DENY"
     name = CGI.escapeHTML(Settings.name)
+    handle = CGI.escapeHTML(settings.handle)
     <<~HTML
       <!DOCTYPE html>
       <html lang="en">
@@ -200,11 +202,14 @@ class FeedServer < Sinatra::Base
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>#{name}</title>
       <link rel="alternate" type="application/rss+xml" title="Posts" href="/#{feed.name}">
+      <link rel="stylesheet" href="/timeline.css">
       </head>
-      <body>
+      <body class="home">
       <h1>#{name}</h1>
-      <p>Follow <b>#{CGI.escapeHTML(settings.handle)}</b>, or <a href="/#{feed.name}">subscribe to the feed</a>.</p>
-      <p><a href="/timeline.html">Timeline</a></p>
+      #{"<p class=\"handle\">#{handle}</p>" unless name == handle}
+      <p><a class="button" href="/timeline.html##{handle}">Read my posts</a></p>
+      <p>To follow me, add <b>#{handle}</b> in your own timeline, or <a href="/#{feed.name}">subscribe to the feed</a> in any feed reader.</p>
+      <p class="owner"><a href="/timeline.html">This is my site. Take me to my timeline.</a></p>
       </body>
       </html>
     HTML
