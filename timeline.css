@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#16201c, #e4ebe7);
+  --quiet: light-dark(#59675f, #96a59d);
+  --line: light-dark(#d5ddd8, #2d3833);
+  --page: light-dark(#ffffff, #111614);
+  --accent: light-dark(#0b6b4a, #6fd3a8);
+  --bad: light-dark(#a4331f, #f09a88);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; max-width: 38rem; padding: 1.25rem 1rem 4rem;
+  background: var(--page); color: var(--ink);
+  font: 1.0625rem/1.5 system-ui, sans-serif;
+}
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 1.5rem; margin: 0; }
+button, input { font: inherit; color: inherit; border-radius: 6px; min-height: 2.75rem; }
+button { background: none; border: 1px solid var(--line); padding: 0 .9rem; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+form button { background: var(--accent); border-color: var(--accent); color: var(--page); }
+input { flex: 1; min-width: 0; border: 1px solid var(--quiet); background: none; padding: 0 .75rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--accent); }
+form { margin: 1.25rem 0 .5rem; }
+label { display: block; margin-bottom: .35rem; color: var(--quiet); }
+.row { display: flex; gap: .5rem; }
+#status { min-height: 1.5rem; margin: .4rem 0 0; color: var(--quiet); }
+#status.bad, .problem { color: var(--bad); }
+summary { cursor: pointer; padding: .6rem 0; }
+#subscriptions { list-style: none; margin: 0 0 .5rem; padding: 0; }
+#subscriptions li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .4rem 0; }
+#subscriptions li > div { min-width: 0; overflow-wrap: anywhere; }
+.problem { display: block; font-size: .9375rem; }
+article { border-top: 1px solid var(--line); padding: 1rem 0; }
+.by { display: flex; flex-wrap: wrap; gap: 0 .6rem; align-items: baseline; }
+.name { font-weight: 650; }
+.handle, time { color: var(--quiet); font-size: .9375rem; }
+time { margin-left: auto; }
+h2 { font-size: 1.125rem; margin: .4rem 0 0; }
+.body { margin: .3rem 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.parent { margin: .5rem 0; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: 6px; font-size: .9375rem; }
+.parent .body { color: var(--quiet); }
+.link { border: 0; padding: 0; color: var(--accent); text-decoration: underline; font-size: .9375rem; min-height: 2rem; }
+.empty { color: var(--quiet); border-top: 1px solid var(--line); padding-top: 1rem; }
